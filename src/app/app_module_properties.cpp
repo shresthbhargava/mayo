@@ -30,6 +30,17 @@ const Enumeration& cornerEnumeration()
     return corners;
 }
 
+// Item names must match the keys supported by createTheme()
+// First item is the default theme
+const Enumeration& themeEnumeration()
+{
+    static const Enumeration themes = {
+        { 0, AppModuleProperties::textId("dark") },
+        { 1, AppModuleProperties::textId("classic") }
+    };
+    return themes;
+}
+
 } // namespace
 
 AppModuleProperties::AppModuleProperties(Settings* settings)
@@ -41,6 +52,7 @@ AppModuleProperties::AppModuleProperties(Settings* settings)
       groupId_import(settings->addGroup(textId("import"))),
       groupId_export(settings->addGroup(textId("export"))),
       language(this, textId("language"), &AppModule::languages()),
+      theme(this, textId("theme"), &themeEnumeration()),
       viewCubeCorner(this, textId("viewCubeCorner"), &cornerEnumeration()),
       m_settings(settings)
 {
@@ -61,15 +73,14 @@ AppModuleProperties::AppModuleProperties(Settings* settings)
     // Application
     this->actionOnDocumentFileChange.mutableEnumeration().changeTrContext(AppModuleProperties::textIdContext());
     settings->addSetting(&this->language, groupId_application);
+    settings->addSetting(&this->theme, groupId_application);
     settings->addSetting(&this->recentFiles, groupId_application);
     settings->addSetting(&this->lastOpenDir, groupId_application);
     settings->addSetting(&this->lastSelectedFormatFilter, groupId_application);
     settings->addSetting(&this->actionOnDocumentFileChange, groupId_application);
     settings->addSetting(&this->linkWithDocumentSelector, groupId_application);
     settings->addSetting(&this->forceOpenGlFallbackWidget, groupId_application);
-    settings->addSetting(&this->themeName, groupId_application);
     settings->addSetting(&this->appUiState, groupId_application);
-    
     this->recentFiles.setUserVisible(false);
     this->lastOpenDir.setUserVisible(false);
     this->lastSelectedFormatFilter.setUserVisible(false);
@@ -108,6 +119,7 @@ AppModuleProperties::AppModuleProperties(Settings* settings)
     });
     settings->addResetFunction(groupId_application, [this]{
         this->language.setValue(AppModule::languages().findValueByName("en"));
+        this->theme.setValue(themeEnumeration().findValueByName("dark"));
         this->recentFiles.setValue({});
         this->lastOpenDir.setValue({});
         this->lastSelectedFormatFilter.setValue({});
@@ -115,7 +127,6 @@ AppModuleProperties::AppModuleProperties(Settings* settings)
         this->linkWithDocumentSelector.setValue(true);
         this->appUiState.setValue({});
         this->forceOpenGlFallbackWidget.setValue(false);
-        this->themeName.setValue("dark");
     });
     settings->addResetFunction(groupId_graphics, [this]{
         this->navigationStyle.setValue(View3dNavigationStyle::Mayo);
@@ -191,8 +202,8 @@ void AppModuleProperties::retranslate()
     this->language.setDescription(
         textIdTr("Language used for the application. Change will take effect after application restart")
     );
-    this->themeName.setDescription(
-        textIdTr("Theme for the application UI(classic|dark). Change will take effect after application restart")
+    this->theme.setDescription(
+        textIdTr("Theme used for the application UI. Change will take effect after application restart")
     );
     const auto& enumActionOnDocumentFileChange = this->actionOnDocumentFileChange.enumeration();
     this->actionOnDocumentFileChange.setDescription(
