@@ -6,9 +6,9 @@
 #include "../base/application.h"
 #include "../base/io_system.h"
 #include "../base/settings.h"
+#include "../base/tkernel_utils.h"
 #include "../io_assimp/io_assimp.h"
 #include "../io_dxf/io_dxf.h"
-#include "../io_gmio/io_gmio.h"
 #include "../io_image/io_image.h"
 #include "../io_occ/io_occ.h"
 #include "../io_off/io_off_reader.h"
@@ -19,18 +19,22 @@
 #include "../graphics/graphics_point_cloud_object_driver.h"
 #include "../graphics/graphics_shape_object_driver.h"
 #include "../graphics/graphics_utils.h"
+#include "../graphics/opengl_utils.h"
 #include "../gui/gui_application.h"
 #include "../qtbackend/qt_app_translator.h"
 #include "../qtbackend/qt_signal_thread_helper.h"
 #include "../qtbackend/qsettings_storage.h"
 #include "../qtcommon/filepath_conv.h"
 #include "../qtcommon/log_message_handler.h"
+#include "../qtcommon/qtcore_utils.h"
 #include "app_module.h"
+#include "app_module_properties.h"
 #include "commands_help.h"
 #include "document_tree_node_properties_providers.h"
 #include "mainwindow.h"
 #include "qtgui_utils.h"
 #include "qtopengl_utils.h"
+#include "recent_files.h"
 #include "theme.h"
 #include "widget_model_tree.h"
 #include "widget_model_tree_builder_mesh.h"
@@ -42,7 +46,6 @@
 #include <QtCore/QCommandLineParser>
 #include <QtCore/QDir>
 #include <QtCore/QSettings>
-#include <QtCore/QTimer>
 #include <QtCore/QTranslator>
 #include <QtCore/QVersionNumber>
 #include <QtGui/QOffscreenSurface>
@@ -236,14 +239,14 @@ Thumbnail createGuiDocumentThumbnail(GuiDocument* guiDoc, QSize size)
     params.height = size.height();
     params.backgroundColorStart = QtGuiUtils::toPreferredColorSpace(mayoTheme()->color(Theme::Color::Palette_Window));
     params.backgroundColorEnd = params.backgroundColorStart;
-    OccHandle<Image_AlienPixMap> pixmap = IO::ImageWriter::createImage(guiDoc, params);
+    OccHandle<Image_PixMap> pixmap = IO::ImageWriter::createImage(guiDoc, params);
     if (!pixmap) {
         qDebug() << "Empty pixmap returned by IO::ImageWriter::createImage()";
         return thumbnail;
     }
 
-    GraphicsUtils::ImagePixmap_flipY(*pixmap);
-    Image_PixMap::SwapRgbaBgra(*pixmap);
+    //GraphicsUtils::ImagePixmap_flipY(*pixmap);
+    //Image_PixMap::SwapRgbaBgra(*pixmap);
     const QPixmap qPixmap = QtGuiUtils::toQPixmap(*pixmap);
     thumbnail.imageData = QtGuiUtils::toQByteArray(qPixmap);
     thumbnail.imageCacheKey = qPixmap.cacheKey();
@@ -255,6 +258,9 @@ static void initGui(GuiApplication* guiApp)
 {
     if (!guiApp)
         return;
+
+    if (!OpenGlUtils::isHardwareAccelerationAvailable())
+        qWarning() << "Hardware-accelerated OpenGL is not available, 3D rendering performance may be degraded";
 
     // Fallback for OpenGL
     setFunctionCreateGraphicsDriver(&QWidgetOccView::createCompatibleGraphicsDriver);
@@ -321,12 +327,9 @@ static int runApp(QCoreApplication* qtApp)
     // Initialize AppModule
     auto appModule = AppModule::get();
     appModule->settings()->setStorage(std::make_unique<QSettingsStorage>());
-    appModule->setRecentFileThumbnailRecorder(&createGuiDocumentThumbnail);
+    appModule->properties()->recentFiles.setThumbnailGenerator(&createGuiDocumentThumbnail);
     appModule->addLibraryInfo(
         IO::AssimpLib::strName(), IO::AssimpLib::strVersion(), IO::AssimpLib::strVersionDetails()
-    );
-    appModule->addLibraryInfo(
-        IO::GmioLib::strName(), IO::GmioLib::strVersion(), IO::GmioLib::strVersionDetails()
     );
 
     {
@@ -369,7 +372,6 @@ static int runApp(QCoreApplication* qtApp)
     ioSystem->addFactoryWriter(std::make_unique<IO::OccFactoryWriter>());
     ioSystem->addFactoryWriter(std::make_unique<IO::OffFactoryWriter>());
     ioSystem->addFactoryWriter(std::make_unique<IO::PlyFactoryWriter>());
-    ioSystem->addFactoryWriter(IO::GmioFactoryWriter::create());
     ioSystem->addFactoryWriter(std::make_unique<IO::ImageFactoryWriter>(guiApp.get()));
     IO::addPredefinedFormatProbes(ioSystem);
     appModule->properties()->IO_bindParameters(ioSystem);
@@ -383,7 +385,9 @@ static int runApp(QCoreApplication* qtApp)
     }
 
     // Record recent files when documents are closed
-    guiApp->signalGuiDocumentErased.connectSlot(&AppModule::recordRecentFile, AppModule::get());
+    guiApp->signalGuiDocumentErased.connectSlot([=](GuiDocument* guiDoc) {
+        AppModule::get()->properties()->recentFiles.record(guiDoc);
+    });
 
     // Register WidgetModelTreeBuilter prototypes
     WidgetModelTree::addPrototypeBuilder(std::make_unique<WidgetModelTreeBuilder_Mesh>());
@@ -411,25 +415,38 @@ static int runApp(QCoreApplication* qtApp)
     // Create MainWindow
     MainWindow mainWindow(guiApp.get());
     mainWindow.setWindowTitle(QCoreApplication::applicationName());
+    appModule->signalMessage.connectSlot(&MainWindow::showMessage, &mainWindow);
+
     appModule->settings()->loadProperty(&appModule->properties()->appUiState);
+    mainWindow.restoreUiState(appModule->properties()->appUiState);
+    mainWindow.addOnCloseCallback([&]{
+        AppUiState state = appModule->properties()->appUiState;
+        mainWindow.saveUiState(state);
+        appModule->properties()->appUiState.setValue(state);
+    });
+
     mainWindow.show();
     if (!args.listFilepathToOpen.empty()) {
-        QTimer::singleShot(0, qtApp, [&]{ mainWindow.openDocumentsFromList(args.listFilepathToOpen); });
+        QtCoreUtils::postOnMainThread([&]{
+            mainWindow.openDocumentsFromList(args.listFilepathToOpen);
+        });
     }
 
     appModule->settings()->resetAll();
     fnLoadAppSettings(appModule->settings());
     try {
         const int code = qtApp->exec();
-        appModule->recordRecentFiles(guiApp.get());
+        appModule->properties()->recentFiles.record(guiApp.get());
         appModule->settings()->save();
         return code;
     }
+    catch (const Standard_Failure& err) {
+        fnCriticalExit(
+            Main::tr("[%1] %2").arg(TKernelUtils::errorTypeName(err), TKernelUtils::errorMessage(err))
+        );
+    }
     catch (const std::exception& err) {
         fnCriticalExit(err.what());
-    }
-    catch (const Standard_Failure& err) {
-        fnCriticalExit(Main::tr("[%1] %2").arg(err.DynamicType()->Name(), err.GetMessageString()));
     }
     catch (...) {
         fnCriticalExit(Main::tr("Unknown exception"));

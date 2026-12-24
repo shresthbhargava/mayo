@@ -5,26 +5,27 @@
 
 #include "io_system.h"
 
-#include "caf_utils.h"
+#include "caf_utils.h" // At least for std::hash<TDF_Label>
 #include "document.h"
 #include "io_parameters_provider.h"
-#include "io_reader.h"
-#include "io_writer.h"
-#include "messenger.h"
+#include "message_collecter.h"
 #include "task_manager.h"
 #include "task_progress.h"
 #include "tkernel_utils.h"
+#include "thread_messenger_channel.h"
 
 #include <fmt/format.h>
+#include <gsl/span>
 #include <gsl/util>
 
 #include <algorithm>
-#include <array>
 #include <fstream>
 #include <locale>
-#include <mutex>
+#include <optional>
 #include <regex>
+#include <type_traits>
 #include <unordered_set>
+#include <variant>
 #include <vector>
 
 namespace Mayo::IO {
@@ -51,25 +52,289 @@ void dispatchWarnings(std::string_view headerMsg, const MessageCollecter& msgCol
         target->warning() << fmt::format("{}\n    {}", headerMsg, strWarnings);
 }
 
+bool isEntityPostProcessRequired(Format format, const System::ArgsImport& args)
+{
+    if (args.entityPostProcess && args.entityPostProcessRequiredIf)
+        return args.entityPostProcessRequiredIf(format);
+    else
+        return false;
+}
+
+// Executes a callable while safely handling exceptions
+// Invokes the provided callable and returns its result wrapped in a `std::optional`
+// Any exception thrown during execution is caught and reported through the provided `ErrorHandler`
+template<typename Function, typename ErrorHandler>
+auto noThrowExec(Function fn, ErrorHandler onError)
+{
+    using FnReturnType = std::invoke_result_t<Function>;
+    using ReturnType = std::conditional_t<std::is_void_v<FnReturnType>, std::monostate, FnReturnType>;
+
+    try {
+        if constexpr (std::is_void_v<FnReturnType>) {
+            fn();
+            return std::optional<ReturnType>{std::monostate{}};
+        } else {
+            return std::optional<ReturnType>{fn()};
+        }
+    }
+    catch (const Standard_Failure& err) {
+        onError(fmt::format(
+            System::textIdTr("Exception '{}' : {}"),
+            TKernelUtils::errorTypeName(err), TKernelUtils::errorMessage(err)
+        ));
+    }
+    catch (const std::exception& err) {
+        onError(fmt::format(System::textIdTr("Exception : {}"), err.what()));
+    }
+    catch (...) { // NOSONAR
+        onError(System::textIdTr("Unknown exception"));
+    }
+
+    return std::optional<ReturnType>{};
+}
+
+// Returns a callable that forwards an error message to messenger's emitError(), or to a null
+// Messenger sink if messenger is null (so the returned lambda is always safe to call)
+// Can be directly passed to noThrowExec()
+auto messengerErrorHandler(Messenger* messenger)
+{
+    messenger = messenger ? messenger : &Messenger::null();
+    return [=](std::string_view msg) { messenger->emitError(msg); };
+}
+
+// Holds the state and results of a single import task
+// Groups the input parameters (reader, file, format), progress/task tracking, and the outcome
+// of an import operation, including the entities transferred into the OCAF document and any
+// collected messages
+struct ImportTaskData {
+    std::unique_ptr<Reader> reader;
+    FilePath filepath;
+    Format fileFormat = Format_Unknown;
+    TaskProgress* progress = nullptr;
+    TaskId taskId = 0;
+    NCollection_Sequence<TDF_Label> seqTransferredEntity;
+    bool readSuccess = false;
+    bool transferred = false; // Is transfer done ?
+    MessageCollecter messenger;
+};
+
+bool success(const ImportTaskData& taskData)
+{
+    return taskData.readSuccess && !taskData.seqTransferredEntity.IsEmpty();
+}
+
+void readFile(ImportTaskData& taskData, const System& ioSystem, const System::ArgsImport& args)
+{
+    auto error = [&](std::string_view trErrorMsg) {
+        taskData.messenger.error() << trErrorMsg;
+        taskData.readSuccess = false;
+    };
+
+    taskData.fileFormat = ioSystem.probeFormat(taskData.filepath);
+    if (taskData.fileFormat == Format_Unknown)
+        return error(System::textIdTr("Unknown format"));
+
+    double portionSize = 40;
+    if (isEntityPostProcessRequired(taskData.fileFormat, args))
+        portionSize *= (100 - args.entityPostProcessProgressSize) / 100.;
+
+    TaskProgress progress(taskData.progress, portionSize, System::textIdTr("Reading file"));
+    taskData.reader = ioSystem.createReader(taskData.fileFormat);
+    if (!taskData.reader) {
+        return error(fmt::format(
+            System::textIdTr("{} files are not supported"), formatIdentifier(taskData.fileFormat)
+        ));
+    }
+
+    taskData.reader->setMessenger(&taskData.messenger);
+    if (args.parametersProvider) {
+        taskData.reader->applyProperties(
+            args.parametersProvider->findReaderParameters(taskData.fileFormat)
+        );
+    }
+
+    // Enable forwarding of global OCCT messages (eg Message::SendFail()) to the Mayo messenger
+    [[maybe_unused]] ThreadMessengerChannel::Scope scopeMsg(&taskData.messenger);
+
+    auto readFile = noThrowExec(
+        [&]{ return taskData.reader->readFile(taskData.filepath, &progress); },
+        messengerErrorHandler(&taskData.messenger)
+    );
+    if (!readFile.value_or(false))
+        return error(System::textIdTr("File read problem"));
+
+    taskData.readSuccess = true;
+}
+
+void transfer(ImportTaskData& taskData, const System::ArgsImport& args)
+{
+    if (!taskData.readSuccess)
+        return;
+
+    double portionSize = 60;
+    if (isEntityPostProcessRequired(taskData.fileFormat, args))
+        portionSize *= (100 - args.entityPostProcessProgressSize) / 100.;
+
+    TaskProgress progress(taskData.progress, portionSize, System::textIdTr("Transferring file"));
+    if (taskData.reader && !TaskProgress::isAbortRequested(&progress)) {
+        // Enable forwarding of global OCCT messages (eg Message::SendFail()) to the Mayo messenger
+        [[maybe_unused]] ThreadMessengerChannel::Scope scopeMsg(&taskData.messenger);
+
+        auto transfer = noThrowExec(
+            [&]{ return taskData.reader->transfer(args.targetDocument, &progress); },
+            messengerErrorHandler(&taskData.messenger)
+        );
+        taskData.seqTransferredEntity = transfer.value_or(NCollection_Sequence<TDF_Label>{});
+        if (taskData.seqTransferredEntity.IsEmpty())
+            taskData.messenger.error() << System::textIdTr("File transfer problem, no entity imported");
+    }
+
+    taskData.transferred = true;
+}
+
+void postProcess(ImportTaskData& taskData, const System::ArgsImport& args)
+{
+    if (!success(taskData))
+        return;
+
+    if (!isEntityPostProcessRequired(taskData.fileFormat, args))
+        return;
+
+    TaskProgress progress(
+        taskData.progress, args.entityPostProcessProgressSize, args.entityPostProcessProgressStep
+    );
+    const double subPortionSize = 100. / static_cast<double>(taskData.seqTransferredEntity.Size());
+    for (const TDF_Label& labelEntity : taskData.seqTransferredEntity) {
+        TaskProgress subProgress(&progress, subPortionSize);
+        noThrowExec(
+            [&]{ args.entityPostProcess(labelEntity, &subProgress); },
+            messengerErrorHandler(&taskData.messenger)
+        );
+    }
+}
+
+void addModelTreeEntities(const ImportTaskData& taskData, const DocumentPtr& targetDoc)
+{
+    if (!success(taskData))
+        return;
+
+    // Need to call Document::addEntityTreeNodeSequence() instead of addEntityTreeNode() in
+    // for() loop. The former function doesn't interleave update of the model tree and emission
+    // of "entity added" signal for each entity. This prevents data race to happen on the
+    // Document's model tree within slots connected to signal(and living in other threads)
+    targetDoc->addEntityTreeNodeSequence(taskData.seqTransferredEntity);
+}
+
+void dispatchMessages(ImportTaskData& taskData, Messenger* targetMessenger)
+{
+    const auto strFilepath = taskData.filepath.make_preferred().u8string();
+    dispatchWarnings(
+        fmt::format("Warning(s) during import of '{}'", strFilepath),
+        taskData.messenger, targetMessenger
+    );
+    dispatchErrors(
+        fmt::format("Errors(s) during import of '{}'", strFilepath),
+        taskData.messenger, targetMessenger
+    );
+    taskData.messenger.clear();
+}
+
+void importMultiFiles(
+        const System& ioSystem,
+        const System::ArgsImport& args,
+        gsl::span<ImportTaskData> spanTaskData
+    )
+{
+    TaskProgress* rootProgress = args.progress ? args.progress : &TaskProgress::null();
+    Messenger* messenger = args.messenger ? args.messenger : &Messenger::null();
+
+    TaskManager childTaskManager;
+    childTaskManager.signalProgressChanged.connect([&](TaskId, double) {
+        rootProgress->setValue(childTaskManager.globalProgress());
+    });
+
+    // Read files
+    for (ImportTaskData& taskData : spanTaskData) {
+        taskData.filepath = args.filepaths[&taskData - &spanTaskData.front()];
+        taskData.taskId = childTaskManager.newTask([&](TaskProgress* progressChild) {
+            taskData.progress = progressChild;
+            readFile(taskData, ioSystem, args);
+        });
+    }
+
+    for (const ImportTaskData& taskData : spanTaskData)
+        childTaskManager.run(taskData.taskId, TaskAutoDestroy::Off);
+
+    // Helper function to find a TaskData object
+    auto findTask = [&](const auto& predicate) {
+        auto it = std::find_if(spanTaskData.begin(), spanTaskData.end(), predicate);
+        return it != spanTaskData.end() ? &(*it) : nullptr;
+    };
+
+    // Transfer to target document
+    auto taskDataCount = static_cast<int>(spanTaskData.size());
+    while (taskDataCount > 0 && !rootProgress->isAbortRequested()) {
+        // Find next ready-to-transfer task
+        auto task = findTask([&](const ImportTaskData& taskData) {
+            return !taskData.transferred && childTaskManager.waitForDone(taskData.taskId, 0);
+        });
+        if (task) {
+            transfer(*task, args);
+            postProcess(*task, args);
+            addModelTreeEntities(*task, args.targetDocument);
+            dispatchMessages(*task, messenger);
+            // Mark the task as "processed" even if reading failed
+            task->transferred = true;
+            --taskDataCount;
+        }
+        else {
+            task = findTask([&](const ImportTaskData& taskData) { return !taskData.transferred; });
+            if (task)
+                childTaskManager.waitForDone(task->taskId, 25);
+        }
+    } // endwhile
+
+    // Abort all children tasks if required
+    if (rootProgress->isAbortRequested()) {
+        childTaskManager.foreachTask([&](TaskId id) { childTaskManager.requestAbort(id); } );
+        childTaskManager.foreachTask([&](TaskId id) { childTaskManager.waitForDone(id); } );
+    }
+}
+
 } // namespace
+
+System::System()
+{
+    ThreadMessengerChannel::addGlobalOccPrinter();
+}
 
 void System::addFormatProbe(const FormatProbe& probe)
 {
     m_vecFormatProbe.push_back(probe);
 }
 
-Format System::probeFormat(const FilePath& filepath) const
+System::FormatProbeInput System::getFormatProbeInput(const FilePath& filepath, gsl::span<char> buff)
 {
+    FormatProbeInput probeInput = {};
+    probeInput.filepath = filepath;
+
     std::ifstream file;
     file.open(filepath);
-    if (file.is_open()) {
-        std::array<char, 2048> buff;
-        buff.fill(0);
-        file.read(buff.data(), buff.size());
-        FormatProbeInput probeInput = {};
-        probeInput.filepath = filepath;
-        probeInput.contentsBegin = std::string_view(buff.data(), file.gcount());
-        probeInput.hintFullSize = filepathFileSize(filepath);
+    if (!file.is_open())
+        return probeInput;
+
+    file.read(buff.data(), buff.size());
+    probeInput.contentsBegin = std::string_view(buff.data(), file.gcount());
+    probeInput.hintFullSize = filepathFileSize(filepath);
+    return probeInput;
+}
+
+Format System::probeFormat(const FilePath& filepath) const
+{
+    // Try to guess from file contents
+    char buff[2048] = {};
+    auto probeInput = getFormatProbeInput(filepath, buff);
+    if (!probeInput.contentsBegin.empty()) {
         for (const FormatProbe& fnProbe : m_vecFormatProbe) {
             const Format format = fnProbe(probeInput);
             if (format != Format_Unknown)
@@ -184,180 +449,48 @@ std::unique_ptr<Writer> System::createWriter(Format format) const
     return {};
 }
 
-bool System::importInDocument(const Args_ImportInDocument& args) const
+bool System::importInDocument(const ArgsImport& args) const
 {
-    DocumentPtr doc = args.targetDocument;
-    const auto listFilepath = args.filepaths;
     TaskProgress* rootProgress = args.progress ? args.progress : &TaskProgress::null();
     Messenger* messenger = args.messenger ? args.messenger : &Messenger::null();
 
-    bool ok = true;
+    if (args.filepaths.size() == 1) {
+        // Single file case
+        ImportTaskData taskData;
+        taskData.filepath = args.filepaths.front();
+        taskData.progress = rootProgress;
+        readFile(taskData, *this, args);
+        transfer(taskData, args);
+        postProcess(taskData, args);
+        addModelTreeEntities(taskData, args.targetDocument);
+        dispatchMessages(taskData, messenger);
+        return success(taskData);
+    }
+    else {
+        // Multiple files case
+        std::vector<ImportTaskData> vecTaskData;
+        vecTaskData.resize(args.filepaths.size());
 
-    using ReaderPtr = std::unique_ptr<Reader>;
-    struct TaskData {
-        ReaderPtr reader;
-        FilePath filepath;
-        Format fileFormat = Format_Unknown;
-        TaskProgress* progress = nullptr;
-        TaskId taskId = 0;
-        TDF_LabelSequence seqTransferredEntity;
-        bool readSuccess = false;
-        bool transferred = false;
-        MessageCollecter messenger;
-    };
+        importMultiFiles(*this, args, vecTaskData);
 
-    auto fnEntityPostProcessRequired = [&](Format format) {
-        if (args.entityPostProcess && args.entityPostProcessRequiredIf)
-            return args.entityPostProcessRequiredIf(format);
-        else
+        if (rootProgress->isAbortRequested())
             return false;
-    };
-    auto fnAddError = [&](TaskData& taskData, std::string_view errorMsg) {
-        ok = false;
-        taskData.messenger.error() << fmt::format(
-            textIdTr("Error during import of '{}'\n{}"), taskData.filepath.u8string(), errorMsg
-        );
-    };
-    auto fnReadFileError = [&](TaskData& taskData, std::string_view errorMsg) {
-        fnAddError(taskData, errorMsg);
-        return false;
-    };
-    auto fnReadFile = [&](TaskData& taskData) {
-        taskData.fileFormat = this->probeFormat(taskData.filepath);
-        if (taskData.fileFormat == Format_Unknown)
-            return fnReadFileError(taskData, textIdTr("Unknown format"));
 
-        double portionSize = 40;
-        if (fnEntityPostProcessRequired(taskData.fileFormat))
-            portionSize *= (100 - args.entityPostProcessProgressSize) / 100.;
-
-        TaskProgress progress(taskData.progress, portionSize, textIdTr("Reading file"));
-        taskData.reader = this->createReader(taskData.fileFormat);
-        if (!taskData.reader)
-            return fnReadFileError(taskData, textIdTr("No supporting reader"));
-
-        taskData.reader->setMessenger(&taskData.messenger);
-        if (args.parametersProvider) {
-            taskData.reader->applyProperties(
-                args.parametersProvider->findReaderParameters(taskData.fileFormat)
-            );
+        for (const ImportTaskData& taskData : vecTaskData) {
+            if (!success(taskData))
+                return false;
         }
-
-        if (!taskData.reader->readFile(taskData.filepath, &progress))
-            return fnReadFileError(taskData, textIdTr("File read problem"));
 
         return true;
-    };
-    auto fnTransfer = [&](TaskData& taskData) {
-        double portionSize = 60;
-        if (fnEntityPostProcessRequired(taskData.fileFormat))
-            portionSize *= (100 - args.entityPostProcessProgressSize) / 100.;
-
-        TaskProgress progress(taskData.progress, portionSize, textIdTr("Transferring file"));
-        if (taskData.reader && !TaskProgress::isAbortRequested(&progress)) {
-            taskData.seqTransferredEntity = taskData.reader->transfer(doc, &progress);
-            if (taskData.seqTransferredEntity.IsEmpty())
-                fnAddError(taskData, textIdTr("File transfer problem"));
-        }
-
-        taskData.transferred = true;
-    };
-    auto fnPostProcess = [&](TaskData& taskData) {
-        if (!fnEntityPostProcessRequired(taskData.fileFormat))
-            return;
-
-        TaskProgress progress(
-            taskData.progress, args.entityPostProcessProgressSize, args.entityPostProcessProgressStep
-        );
-        const double subPortionSize = 100. / double(taskData.seqTransferredEntity.Size());
-        for (const TDF_Label& labelEntity : taskData.seqTransferredEntity) {
-            TaskProgress subProgress(&progress, subPortionSize);
-            args.entityPostProcess(labelEntity, &subProgress);
-        }
-    };
-    auto fnAddModelTreeEntities = [&](const TaskData& taskData) {
-        // Need to call Document::addEntityTreeNodeSequence() instead of addEntityTreeNode() in
-        // for() loop. The former function doesn't interleave update of the model tree and emission
-        // of "entity added" signal for each entity. This prevents data race to happen on the
-        // Document's model tree within slots connected to signal(and living in other threads)
-        doc->addEntityTreeNodeSequence(taskData.seqTransferredEntity);
-    };
-    auto fnDispatchMessages = [=](TaskData& taskData) {
-        const auto strFilepath = taskData.filepath.make_preferred().u8string();
-        dispatchWarnings(
-            fmt::format("Warning(s) during import from '{}'", strFilepath),
-            taskData.messenger, messenger
-        );
-        dispatchErrors(
-            fmt::format("Errors(s) during import from '{}'", strFilepath),
-            taskData.messenger, messenger
-        );
-        taskData.messenger.clear();
-    };
-
-    if (listFilepath.size() == 1) { // Single file case
-        TaskData taskData;
-        taskData.filepath = listFilepath.front();
-        taskData.progress = rootProgress;
-        ok = fnReadFile(taskData);
-        if (ok) {
-            fnTransfer(taskData);
-            fnPostProcess(taskData);
-            fnAddModelTreeEntities(taskData);
-        }
-
-        fnDispatchMessages(taskData);
     }
-    else { // Many files case
-        std::vector<TaskData> vecTaskData;
-        vecTaskData.resize(listFilepath.size());
-
-        TaskManager childTaskManager;
-        childTaskManager.signalProgressChanged.connectSlot([&](TaskId, int) {
-            rootProgress->setValue(childTaskManager.globalProgress());
-        });
-
-        // Read files
-        for (TaskData& taskData : vecTaskData) {
-            taskData.filepath = listFilepath[&taskData - &vecTaskData.front()];
-            taskData.taskId = childTaskManager.newTask([&](TaskProgress* progressChild) {
-                taskData.progress = progressChild;
-                taskData.readSuccess = fnReadFile(taskData);
-            });
-        }
-
-        for (const TaskData& taskData : vecTaskData)
-            childTaskManager.run(taskData.taskId, TaskAutoDestroy::Off);
-
-        // Transfer to document
-        auto taskDataCount = static_cast<int>(vecTaskData.size());
-        while (taskDataCount > 0 && !rootProgress->isAbortRequested()) {
-            auto it = std::find_if(vecTaskData.begin(), vecTaskData.end(), [&](const TaskData& taskData) {
-                return !taskData.transferred && childTaskManager.waitForDone(taskData.taskId, 25);
-            });
-
-            if (it != vecTaskData.end()) {
-                if (it->readSuccess) {
-                    fnTransfer(*it);
-                    fnPostProcess(*it);
-                    fnAddModelTreeEntities(*it);
-                }
-
-                fnDispatchMessages(*it);
-                --taskDataCount;
-            }
-        } // endwhile
-    }
-
-    return ok;
 }
 
-System::Operation_ImportInDocument System::importInDocument() const
+bool System::importInDocument(const DocumentPtr& targetDoc, const FilePath& file)
 {
-    return Operation_ImportInDocument(*this);
+    return this->importInDocument(ArgsImport().setTargetDocument(targetDoc).setFilepath(file));
 }
 
-bool System::exportApplicationItems(const Args_ExportApplicationItems& args) const
+bool System::exportItems(const ArgsExport& args) const
 {
     TaskProgress* progress = args.progress ? args.progress : &TaskProgress::null();
     MessageCollecter msgCollect;
@@ -374,91 +507,82 @@ bool System::exportApplicationItems(const Args_ExportApplicationItems& args) con
     });
 
     std::unique_ptr<Writer> writer = this->createWriter(args.targetFormat);
-    if (!writer)
-        return fnError(textIdTr("No supporting writer"));
+    if (!writer) {
+        return fnError(fmt::format(
+            textIdTr("{} format is not supported for export"), formatIdentifier(args.targetFormat)
+        ));
+    }
 
     writer->setMessenger(&msgCollect);
     writer->applyProperties(args.parameters);
+
+    // Enable forwarding of global OCCT messages (eg Message::SendFail()) to the Mayo messenger
+    [[maybe_unused]] ThreadMessengerChannel::Scope scopeMsg(&msgCollect);
+
     {
         TaskProgress transferProgress(progress, 40, textIdTr("Transfer"));
-        const bool okTransfer = writer->transfer(args.applicationItems, &transferProgress);
-        if (!okTransfer)
+        auto transfer = noThrowExec(
+            [&]{ return writer->transfer(args.applicationItems, &transferProgress); },
+            messengerErrorHandler(&msgCollect)
+        );
+        if (!transfer.value_or(false))
             return fnError(textIdTr("File transfer problem"));
     }
 
     {
         TaskProgress writeProgress(progress, 60, textIdTr("Write"));
-        const bool okWriteFile = writer->writeFile(args.targetFilepath, &writeProgress);
-        if (!okWriteFile)
+        auto writeFile = noThrowExec(
+            [&]{ return writer->writeFile(args.targetFilepath, &writeProgress); },
+            messengerErrorHandler(&msgCollect)
+        );
+        if (!writeFile.value_or(false))
             return fnError(textIdTr("File write problem"));
     }
 
     return true;
 }
 
-System::Operation_ExportApplicationItems&
-System::Operation_ExportApplicationItems::targetFile(const FilePath& filepath)
+System::ArgsExport& System::ArgsExport::setTargetFile(const FilePath& filepath)
 {
-    m_args.targetFilepath = filepath;
+    this->targetFilepath = filepath;
     return *this;
 }
 
-System::Operation_ExportApplicationItems&
-System::Operation_ExportApplicationItems::targetFormat(Format format)
+System::ArgsExport& System::ArgsExport::setTargetFormat(Format format)
 {
-    m_args.targetFormat = format;
+    this->targetFormat = format;
     return *this;
 }
 
-System::Operation_ExportApplicationItems&
-System::Operation_ExportApplicationItems::withItem(const ApplicationItem& appItem)
+System::ArgsExport& System::ArgsExport::setItem(const ApplicationItem& appItem)
 {
-    m_args.applicationItems = { &appItem, 1 };
+    this->applicationItems = { &appItem, 1 };
     return *this;
 }
 
 
-System::Operation_ExportApplicationItems&
-System::Operation_ExportApplicationItems::withItems(gsl::span<const ApplicationItem> appItems)
+System::ArgsExport& System::ArgsExport::setItems(gsl::span<const ApplicationItem> appItems)
 {
-    m_args.applicationItems = appItems;
+    this->applicationItems = appItems;
     return *this;
 }
 
-System::Operation_ExportApplicationItems&
-System::Operation_ExportApplicationItems::withParameters(const PropertyGroup* parameters)
+System::ArgsExport& System::ArgsExport::setParameters(const PropertyGroup* parameters)
 {
-    m_args.parameters = parameters;
+    this->parameters = parameters;
     return *this;
 }
 
-System::Operation_ExportApplicationItems&
-System::Operation_ExportApplicationItems::withMessenger(Messenger* messenger)
+System::ArgsExport& System::ArgsExport::setMessenger(Messenger* messenger)
 {
-    m_args.messenger = messenger;
+    this->messenger = messenger;
     return *this;
 }
 
-System::Operation_ExportApplicationItems&
-System::Operation_ExportApplicationItems::withTaskProgress(TaskProgress* progress)
+System::ArgsExport& System::ArgsExport::setTaskProgress(TaskProgress* progress)
 {
-    m_args.progress = progress;
+    this->progress = progress;
     return *this;
-}
-
-bool System::Operation_ExportApplicationItems::execute()
-{
-    return m_system.exportApplicationItems(m_args);
-}
-
-System::Operation_ExportApplicationItems::Operation_ExportApplicationItems(const System& system)
-    : m_system(system)
-{
-}
-
-System::Operation_ExportApplicationItems System::exportApplicationItems() const
-{
-    return Operation_ExportApplicationItems(*this);
 }
 
 void System::visitUniqueItems(
@@ -507,77 +631,58 @@ void System::traverseUniqueItems(
     });
 }
 
-System::Operation_ImportInDocument&
-System::Operation_ImportInDocument::targetDocument(const DocumentPtr& document)
+System::ArgsImport& System::ArgsImport::setTargetDocument(const DocumentPtr& document)
 {
-    m_args.targetDocument = document;
+    this->targetDocument = document;
     return *this;
 }
 
-System::Operation_ImportInDocument&
-System::Operation_ImportInDocument::withFilepaths(gsl::span<const FilePath> filepaths)
+System::ArgsImport& System::ArgsImport::setFilepath(const FilePath& filepath)
 {
-    m_args.filepaths = filepaths;
+    return this->setFilepaths(gsl::span<const FilePath>(&filepath, 1));
+}
+
+System::ArgsImport& System::ArgsImport::setFilepaths(gsl::span<const FilePath> filepaths)
+{
+    this->filepaths = filepaths;
     return *this;
 }
 
-System::Operation_ImportInDocument&
-System::Operation_ImportInDocument::withParametersProvider(const ParametersProvider* provider)
+System::ArgsImport& System::ArgsImport::setParametersProvider(const ParametersProvider* provider)
 {
-    m_args.parametersProvider = provider;
+    this->parametersProvider = provider;
     return *this;
 }
 
-System::Operation_ImportInDocument&
-System::Operation_ImportInDocument::withMessenger(Messenger* messenger)
+System::ArgsImport& System::ArgsImport::setMessenger(Messenger* messenger)
 {
-    m_args.messenger = messenger;
+    this->messenger = messenger;
     return *this;
 }
 
-System::Operation_ImportInDocument&
-System::Operation_ImportInDocument::withTaskProgress(TaskProgress* progress)
+System::ArgsImport& System::ArgsImport::setTaskProgress(TaskProgress* progress)
 {
-    m_args.progress = progress;
+    this->progress = progress;
     return *this;
 }
 
-System::Operation_ImportInDocument::Operation&
-System::Operation_ImportInDocument::withFilepath(const FilePath& filepath)
+System::ArgsImport& System::ArgsImport::setEntityPostProcess(std::function<void(TDF_Label, TaskProgress*)> fn)
 {
-    return this->withFilepaths(gsl::span<const FilePath>(&filepath, 1));
-}
-
-System::Operation_ImportInDocument::Operation&
-System::Operation_ImportInDocument::withEntityPostProcess(std::function<void (TDF_Label, TaskProgress*)> fn)
-{
-    m_args.entityPostProcess = std::move(fn);
+    this->entityPostProcess = std::move(fn);
     return *this;
 }
 
-System::Operation_ImportInDocument::Operation&
-System::Operation_ImportInDocument::withEntityPostProcessRequiredIf(std::function<bool(Format)> fn)
+System::ArgsImport& System::ArgsImport::setEntityPostProcessRequiredIf(std::function<bool(Format)> fn)
 {
-    m_args.entityPostProcessRequiredIf = std::move(fn);
+    this->entityPostProcessRequiredIf = std::move(fn);
     return *this;
 }
 
-System::Operation_ImportInDocument::Operation&
-System::Operation_ImportInDocument::withEntityPostProcessInfoProgress(int progressSize, std::string_view progressStep)
+System::ArgsImport& System::ArgsImport::setEntityPostProcessInfoProgress(int progressSize, std::string_view progressStep)
 {
-    m_args.entityPostProcessProgressSize = progressSize;
-    m_args.entityPostProcessProgressStep = progressStep;
+    this->entityPostProcessProgressSize = progressSize;
+    this->entityPostProcessProgressStep = progressStep;
     return *this;
-}
-
-bool System::Operation_ImportInDocument::execute()
-{
-    return m_system.importInDocument(m_args);
-}
-
-System::Operation_ImportInDocument::Operation_ImportInDocument(const System& system)
-    : m_system(system)
-{
 }
 
 namespace {
@@ -596,22 +701,38 @@ bool matchRegExp_anyWhere(std::string_view str, const std::regex& rx)
 
 } // namespace
 
+Format probeFormat_IFC(const System::FormatProbeInput& input)
+{
+    if (!probeFormat_STEP(input))
+        return Format_Unknown;
+
+    static const std::regex rx{ R"(FILE_SCHEMA\s*\(\s*\(\s*'IFC[A-Za-z0-9_]*'\s*\)\s*\))" };
+    return matchRegExp_anyWhere(input.contentsBegin, rx) ? Format_IFC : Format_Unknown;
+}
+
 Format probeFormat_STEP(const System::FormatProbeInput& input)
 {
-    const std::regex rx{ R"(^\s*ISO-10303-21\s*;\s*HEADER)" };
+    static const std::regex rx{ R"(^\s*ISO-10303-21\s*;\s*HEADER\s*;)" };
     return matchRegExp_atStart(input.contentsBegin, rx) ? Format_STEP : Format_Unknown;
 }
 
 Format probeFormat_IGES(const System::FormatProbeInput& input)
 {
-    const std::regex rx{ R"(^.{72}S\s*[0-9]+\s*[\n\r\f])" };
+    static const std::regex rx{ R"(^.{72}S\s*[0-9]+\s*[\n\r\f])" };
     return matchRegExp_atStart(input.contentsBegin, rx) ? Format_IGES : Format_Unknown;
 }
 
 Format probeFormat_OCCBREP(const System::FormatProbeInput& input)
 {
-    const std::regex rx{ R"(^\s*DBRep_DrawableShape)" };
-    return matchRegExp_atStart(input.contentsBegin, rx) ? Format_OCCBREP : Format_Unknown;
+    const bool isFormatOCCBREP = isFormatAscii_OCCBREP(input) || isFormatBinary_OCCBREP(input);
+    return isFormatOCCBREP ? Format_OCCBREP : Format_Unknown;
+}
+
+Format probeFormat_OCCXCAF(const System::FormatProbeInput& input)
+{
+    // Binary XCAF starts with "BINFILE" which is too short for a reliable identification...
+    static const std::regex rxXml{ R"(^\s*"<document format=\"XmlXCAF\"")" };
+    return matchRegExp_atStart(input.contentsBegin, rxXml) ? Format_OCCXCAF : Format_Unknown;
 }
 
 Format probeFormat_STL(const System::FormatProbeInput& input)
@@ -624,20 +745,21 @@ Format probeFormat_STL(const System::FormatProbeInput& input)
             constexpr uint32_t offset = 80; // Skip header
             const uint8_t* bytes = reinterpret_cast<const uint8_t*>(sample.data());
             const uint32_t facetsCount =
-                    bytes[offset]
-                    | (bytes[offset+1] << 8)
-                    | (bytes[offset+2] << 16)
-                    | (bytes[offset+3] << 24)
+                static_cast<uint32_t>(bytes[offset])
+                    | (static_cast<uint32_t>(bytes[offset+1]) << 8)
+                    | (static_cast<uint32_t>(bytes[offset+2]) << 16)
+                    | (static_cast<uint32_t>(bytes[offset+3]) << 24)
                 ;
-            constexpr unsigned facetSize = (sizeof(float) * 12) + sizeof(uint16_t);
-            if ((facetSize * facetsCount + binaryStlHeaderSize) == input.hintFullSize)
+            constexpr uint64_t facetSize = (sizeof(float) * 12) + sizeof(uint16_t);
+            const uint64_t expectedSize = facetSize * facetsCount + binaryStlHeaderSize;
+            if (expectedSize == input.hintFullSize)
                 return Format_STL;
         }
     }
 
     // ASCII STL ?
     {
-        const std::regex rx{ R"(^\s*solid\s+)" };
+        static const std::regex rx{ R"(^\s*solid\s+)" };
         if (matchRegExp_atStart(input.contentsBegin, rx))
             return Format_STL;
     }
@@ -647,19 +769,19 @@ Format probeFormat_STL(const System::FormatProbeInput& input)
 
 Format probeFormat_OBJ(const System::FormatProbeInput& input)
 {
-    const std::regex rx{ R"([^\n]\s*(v|vt|vn|vp|surf)\s+[-\+]?[0-9\.]+\s)" };
+    static const std::regex rx{ R"([^\n]\s*(v|vt|vn|vp|surf)\s+[-\+]?[0-9\.]+\s)" };
     return matchRegExp_anyWhere(input.contentsBegin, rx) ? Format_OBJ : Format_Unknown;
 }
 
 Format probeFormat_PLY(const System::FormatProbeInput& input)
 {
-    const std::regex rx{ R"(^\s*ply\s+format\s+(ascii|binary_little_endian|binary_big_endian)\s+)" };
+    static const std::regex rx{ R"(^\s*ply\s+format\s+(ascii|binary_little_endian|binary_big_endian)\s+)" };
     return matchRegExp_atStart(input.contentsBegin, rx) ? Format_PLY : Format_Unknown;
 }
 
 Format probeFormat_OFF(const System::FormatProbeInput& input)
 {
-    const std::regex rx{ R"(^\s*[CN4]?OFF\s+)" };
+    static const std::regex rx{ R"(^\s*[CN4]?OFF\s+)" };
     return matchRegExp_atStart(input.contentsBegin, rx) ? Format_OFF : Format_Unknown;
 }
 
@@ -668,13 +790,30 @@ void addPredefinedFormatProbes(System* system)
     if (!system)
         return;
 
+    // NOTE
+    // IFC before STEP: IFC is a STEP-based format and would otherwise be detected as STEP.
+    // Other probes can follow in any order
+    system->addFormatProbe(probeFormat_IFC);
     system->addFormatProbe(probeFormat_STEP);
     system->addFormatProbe(probeFormat_IGES);
     system->addFormatProbe(probeFormat_OCCBREP);
+    system->addFormatProbe(probeFormat_OCCXCAF);
     system->addFormatProbe(probeFormat_STL);
     system->addFormatProbe(probeFormat_OBJ);
     system->addFormatProbe(probeFormat_PLY);
     system->addFormatProbe(probeFormat_OFF);
+}
+
+bool isFormatAscii_OCCBREP(const System::FormatProbeInput& input)
+{
+    static const std::regex rxAscii{ R"(^\s*DBRep_DrawableShape)" };
+    return matchRegExp_atStart(input.contentsBegin, rxAscii);
+}
+
+bool isFormatBinary_OCCBREP(const System::FormatProbeInput& input)
+{
+    static const std::regex rxBin{ R"(^\s*Open CASCADE Topology V[0-9])" };
+    return matchRegExp_atStart(input.contentsBegin, rxBin);
 }
 
 } // namespace Mayo::IO

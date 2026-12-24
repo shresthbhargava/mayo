@@ -14,8 +14,8 @@ namespace Mayo {
 class ApplicationItem {
 public:
     ApplicationItem() = default;
-    ApplicationItem(const DocumentPtr& doc);
-    ApplicationItem(const DocumentTreeNode& node);
+    explicit ApplicationItem(const DocumentPtr& doc);
+    explicit ApplicationItem(const DocumentTreeNode& node);
 
     bool isValid() const;
     bool isDocument() const;
@@ -24,11 +24,11 @@ public:
     DocumentPtr document() const;
     const DocumentTreeNode& documentTreeNode() const;
 
-    bool operator==(const ApplicationItem& other) const;
-
 private:
     DocumentPtr m_doc;
     DocumentTreeNode m_docTreeNode;
 };
+
+bool operator==(const ApplicationItem& lhs, const ApplicationItem& rhs);
 
 } // namespace Mayo

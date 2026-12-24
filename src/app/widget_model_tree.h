@@ -10,11 +10,11 @@
 
 #include <QtWidgets/QWidget>
 #include <functional>
+#include <memory>
+
 class QItemSelection;
 class QTreeWidget;
 class QTreeWidgetItem;
-
-#include <memory>
 
 namespace Mayo {
 
@@ -33,7 +33,7 @@ public:
     using Item = ApplicationItem;
     using BuilderPtr = std::unique_ptr<WidgetModelTreeBuilder>;
 
-    WidgetModelTree(QWidget* widget = nullptr);
+    explicit WidgetModelTree(QWidget* widget = nullptr);
     ~WidgetModelTree();
 
     void refreshItemText(const ApplicationItem& appItem);

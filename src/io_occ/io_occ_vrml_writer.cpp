@@ -24,7 +24,7 @@ namespace Mayo::IO {
 class OccVrmlWriter::Properties : public PropertyGroup {
     MAYO_DECLARE_TEXT_ID_FUNCTIONS(Mayo::IO::OccVrmlWriter::Properties)
 public:
-    Properties(PropertyGroup* parentGroup)
+    explicit Properties(PropertyGroup* parentGroup)
         : PropertyGroup(parentGroup)
     {
         this->shapeRepresentation.mutableEnumeration().chopPrefix("VrmlAPI_");
@@ -52,11 +52,7 @@ bool OccVrmlWriter::transfer(gsl::span<const ApplicationItem> spanAppItem, TaskP
     int iCount = 0;
     System::visitUniqueItems(spanAppItem, [&](const ApplicationItem& appItem) {
         if (appItem.isDocument()) {
-#if OCC_VERSION_HEX >= OCC_VERSION_CHECK(7, 4, 0)
             converter.ConvertDocument(appItem.document());
-#else
-    // TODO Call VrmlData_ShapeConvert::AddShape() on each child entity of "shape" type
-#endif
         }
         else if (appItem.isDocumentTreeNode()) {
             const TDF_Label label = appItem.documentTreeNode().label();
@@ -69,8 +65,8 @@ bool OccVrmlWriter::transfer(gsl::span<const ApplicationItem> spanAppItem, TaskP
 
     const auto rep = m_shapeRepresentation;
     converter.Convert(
-                rep == VrmlAPI_ShadedRepresentation || rep == VrmlAPI_BothRepresentation,
-                rep == VrmlAPI_WireFrameRepresentation || rep == VrmlAPI_BothRepresentation
+        rep == VrmlAPI_ShadedRepresentation || rep == VrmlAPI_BothRepresentation,
+        rep == VrmlAPI_WireFrameRepresentation || rep == VrmlAPI_BothRepresentation
     );
     return true;
 }

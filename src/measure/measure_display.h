@@ -7,6 +7,8 @@
 
 #include "measure_tool.h"
 #include "../base/string_conv.h"
+#include "../base/unit_system.h"
+#include "../base/text_id.h"
 #include "../graphics/graphics_object_ptr.h"
 
 #include <AIS_Circle.hxx>
@@ -20,6 +22,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace Mayo {
 
@@ -68,6 +71,7 @@ public:
 
 // Base class for IMeasureDisplay implementations
 class BaseMeasureDisplay : public IMeasureDisplay {
+    MAYO_DECLARE_TEXT_ID_FUNCTIONS(Mayo::BaseMeasureDisplay)
 public:
     std::string text() const override { return m_text; }
 
@@ -86,10 +90,24 @@ protected:
     int sumCount() const { return m_sumCount; }
     std::string_view sumTextOr(std::string_view singleItemText) const;
 
+    // Create formatted text for labelled quantity
+    //   `strLabel`: short descriptive name of the quantity
+    //   `trQty`: quantity value + unit name
+    //   `config`: text options to be considered
+    static std::string text(
+        std::string_view strLabel,
+        const UnitSystem::TranslateResult& trQty,
+        const MeasureDisplayConfig& config
+    );
     static std::string text(const gp_Pnt& pnt, const MeasureDisplayConfig& config);
     static std::string text(double value, const MeasureDisplayConfig& config);
     static std::string graphicsText(const gp_Pnt& pnt, const MeasureDisplayConfig& config);
     static void adaptScale(const OccHandle<AIS_TextLabel>& gfxText, const MeasureDisplayConfig& config);
+
+    // Converts the UTF8 string to a TCollection_ExtendedString suitable for AIS_TextLabel display
+    // Normalizes Unicode space variants (U+00A0, U+202F, U+2009, ...) to regular space (U+0020)
+    // to work around a Font_TextFormatter limitation on Windows (still there on v7.9.x)
+    static void setTextLabel(OccHandle<AIS_TextLabel> textLabel, const std::string& str);
 
     static void applyGraphicsDefaults(IMeasureDisplay* measureDisplay);
 
@@ -164,7 +182,7 @@ public:
     explicit MeasureDisplayDistance(const MeasureDistance& dist);
 
     void update(const MeasureDisplayConfig& config) override;
-    int graphicsObjectsCount() const override { return 4; }
+    int graphicsObjectsCount() const override;
     GraphicsObjectPtr graphicsObjectAt(int i) const override;
 
     bool isSumSupported() const override { return true; }
@@ -172,7 +190,7 @@ public:
 
 private:
     MeasureDistance m_dist;
-    OccHandle<AIS_Line> m_gfxLength;
+    std::vector<OccHandle<AIS_Line>> m_gfxDistLines;
     OccHandle<AIS_TextLabel> m_gfxDistText{new AIS_TextLabel};
     OccHandle<AIS_Point> m_gfxPnt1;
     OccHandle<AIS_Point> m_gfxPnt2;

@@ -15,7 +15,7 @@ namespace Mayo::IO {
 class OccBRepReader : public Reader {
 public:
     bool readFile(const FilePath& filepath, TaskProgress* progress) override;
-    TDF_LabelSequence transfer(DocumentPtr doc, TaskProgress* progress) override;
+    NCollection_Sequence<TDF_Label> transfer(DocumentPtr doc, TaskProgress* progress) override;
     void applyProperties(const PropertyGroup*) override {}
 
 private:
@@ -28,9 +28,24 @@ class OccBRepWriter : public Writer {
 public:
     bool transfer(gsl::span<const ApplicationItem> appItems, TaskProgress* progress) override;
     bool writeFile(const FilePath& filepath, TaskProgress* progress) override;
-    void applyProperties(const PropertyGroup*) override {}
+
+    static std::unique_ptr<PropertyGroup> createProperties(PropertyGroup* parentGroup);
+    void applyProperties(const PropertyGroup* params) override;
+
+    // Parameters
+    enum class Format { Ascii, Binary };
+
+    struct Parameters {
+        Format format = Format::Ascii;
+        bool saveShapeTriangulation = true;
+        bool saveShapeTriangulationNormals = false;
+    };
+    Parameters& parameters() { return m_params; }
+    const Parameters& constParameters() const { return m_params; }
 
 private:
+    class Properties;
+    Parameters m_params;
     TopoDS_Shape m_shape;
 };
 

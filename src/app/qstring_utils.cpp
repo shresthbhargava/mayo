@@ -4,6 +4,7 @@
 ****************************************************************************/
 
 #include "qstring_utils.h"
+#include "../base/tkernel_utils.h"
 
 #include <gp_Trsf.hxx>
 #include <Precision.hxx>
@@ -14,7 +15,7 @@ namespace Mayo {
 static QString valueText(double value, const QStringUtils::TextOptions& opt)
 {
     auto fnLastChar = [](const QString& str) {
-        return !str.isEmpty() ? str.at(str.size() - 1) : QChar();
+        return !str.isEmpty() ? str.at(str.size() - 1) : QChar{};
     };
 
     const double c = std::abs(value) < Precision::Confusion() ? 0. : value;
@@ -45,13 +46,6 @@ static QString coordsText(const gp_XYZ& coords, const QStringUtils::TextOptions&
     return QStringUtils::tr("(%1 %2 %3)").arg(strX, strY, strZ);
 }
 
-static QString pntCoordText(double coord, const QStringUtils::TextOptions& opt)
-{
-    const auto trCoord = UnitSystem::translate(opt.unitSchema, coord * Quantity_Millimeter);
-    const QString strValue = valueText(trCoord.value, opt);
-    return strValue + trCoord.strUnit;
-}
-
 QString QStringUtils::text(double value, const TextOptions& opt)
 {
     return valueText(value, opt);
@@ -59,10 +53,13 @@ QString QStringUtils::text(double value, const TextOptions& opt)
 
 QString QStringUtils::text(const gp_Pnt& pos, const TextOptions& opt)
 {
-    const QString strX = pntCoordText(pos.X(), opt);
-    const QString strY = pntCoordText(pos.Y(), opt);
-    const QString strZ = pntCoordText(pos.Z(), opt);
-    return tr("(%1 %2 %3)").arg(strX, strY, strZ);
+    auto trLen = [&](double value) {
+        return UnitSystem::translate(opt.unitSchema, value * Quantity_Millimeter);
+    };
+    const QString strX = valueText(trLen(pos.X()), opt);
+    const QString strY = valueText(trLen(pos.Y()), opt);
+    const QString strZ = valueText(trLen(pos.Z()), opt);
+    return tr("(%1 %2 %3) %4").arg(strX, strY, strZ, trLen(0).strUnit);
 }
 
 QString QStringUtils::text(const gp_Dir& dir, const TextOptions& opt)
@@ -76,20 +73,18 @@ QString QStringUtils::text(const gp_Trsf& trsf, const TextOptions& opt)
     double angleRotation;
     trsf.GetRotation(axisRotation, angleRotation);
     const auto trAngleRotation = UnitSystem::degrees(angleRotation * Quantity_Radian);
-    return tr("[%1; %2%3; %4]").arg(
-                coordsText(axisRotation, opt),
-                valueText(trAngleRotation.value, opt),
-                QString::fromUtf8(trAngleRotation.strUnit),
-                QStringUtils::text(gp_Pnt(trsf.TranslationPart()), opt)
-           );
+    return tr("[ %1 ; %2%3 ; %4 ]").arg(
+        coordsText(axisRotation, opt),
+        valueText(trAngleRotation.value, opt),
+        QString::fromUtf8(trAngleRotation.strUnit),
+        QStringUtils::text(gp_Pnt(trsf.TranslationPart()), opt)
+    );
 }
 
 QString QStringUtils::text(const Quantity_Color& color, const QString& format)
 {
-    const int red = color.Red() * 255;
-    const int green = color.Green() * 255;
-    const int blue = color.Blue() * 255;
-    return format.arg(red).arg(green).arg(blue);
+    auto rgb8 = TKernelUtils::colorToRgb8(color);
+    return format.arg(rgb8[0]).arg(rgb8[1]).arg(rgb8[2]);
 }
 
 QString QStringUtils::bytesText(uint64_t sizeBytes, const QLocale& locale)
@@ -97,15 +92,15 @@ QString QStringUtils::bytesText(uint64_t sizeBytes, const QLocale& locale)
     constexpr int oneMB = 1024 * 1024;
     const quint64 qSizeBytes = sizeBytes; // Avoids ambiguous calls of QLocale::toString()
     if (sizeBytes < 1024 )
-        return tr("%1%2").arg(locale.toString(qSizeBytes), tr("B"));
+        return tr("%1 %2").arg(locale.toString(qSizeBytes), tr("B"));
     else if (sizeBytes < oneMB)
-        return tr("%1%2").arg(locale.toString(qSizeBytes / 1024), tr("KB"));
+        return tr("%1 %2").arg(locale.toString(qSizeBytes / 1024), tr("KB"));
     else if (sizeBytes < (10 * oneMB))
-        return tr("%1%2").arg(locale.toString(qSizeBytes / double(oneMB), 'f', 2), tr("MB"));
+        return tr("%1 %2").arg(locale.toString(qSizeBytes / double(oneMB), 'f', 2), tr("MB"));
     else if (sizeBytes < (100 * oneMB))
-        return tr("%1%2").arg(locale.toString(qSizeBytes / double(oneMB), 'f', 1), tr("MB"));
+        return tr("%1 %2").arg(locale.toString(qSizeBytes / double(oneMB), 'f', 1), tr("MB"));
     else
-        return tr("%1%2").arg(locale.toString(qSizeBytes / oneMB), tr("MB"));
+        return tr("%1 %2").arg(locale.toString(qSizeBytes / oneMB), tr("MB"));
 }
 
 QString QStringUtils::yesNoText(bool on)

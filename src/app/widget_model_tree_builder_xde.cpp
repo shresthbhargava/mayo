@@ -14,6 +14,7 @@
 #include "../qtcommon/qstring_conv.h"
 #include "../qtcommon/qtcore_utils.h"
 #include "app_module.h"
+#include "app_module_properties.h"
 #include "theme.h"
 #include "widget_model_tree.h"
 
@@ -92,7 +93,7 @@ void WidgetModelTreeBuilder_Xde::refreshTextTreeItem(
         const DocumentTreeNode& node, QTreeWidgetItem* treeItem)
 {
     const TDF_Label labelNode = node.label();
-    TDF_LabelSequence seqLabelRefresh;
+    NCollection_Sequence<TDF_Label> seqLabelRefresh;
     if (XCaf::isShapeReference(labelNode)
             && Module::get()->instanceNameTemplate().contains("%product"))
     {
@@ -133,7 +134,7 @@ WidgetModelTree_UserActions WidgetModelTreeBuilder_Xde::createUserActions(QObjec
         group->addAction(action);
     }
 
-    QObject::connect(group, &QActionGroup::triggered, [=](QAction* action) {
+    QObject::connect(group, &QActionGroup::triggered, [=](const QAction* action) {
         this->setInstanceNameFormat(action->data().toByteArray());
     });
 

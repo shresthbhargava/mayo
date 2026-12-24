@@ -16,15 +16,14 @@
 #include "../graphics/graphics_utils.h"
 #include "../gui/gui_application.h"
 
-#if OCC_VERSION_HEX >= OCC_VERSION_CHECK(7, 4, 0)
-#  include <AIS_ViewCube.hxx>
-#endif
 #include <AIS_ConnectedInteractive.hxx>
+#include <AIS_ViewCube.hxx>
 #include <AIS_Trihedron.hxx>
 #include <Geom_Axis2Placement.hxx>
 #include <Graphic3d_GraphicDriver.hxx>
 #include <V3d_TypeOfOrientation.hxx>
 
+#include <gsl/util>
 #include <cmath>
 
 namespace Mayo {
@@ -68,14 +67,13 @@ static GuiDocument::GradientBackground& defaultGradientBackground()
 // NOTE: excerpt from OpenCascade/src/AIS/AIS_ViewCube.cpp
 static gp_Dir findClosestUpDirection(const OccHandle<Graphic3d_Camera>& camera, const gp_Dir& upStart)
 {
-    constexpr double pi = 3.14159265358979323846;
     const gp_Dir newDir = camera->Direction();
     const gp_Ax1 newDirAx1(gp::Origin(), newDir);
     const gp_Dir upArray[] = {
         camera->Up(),
-        camera->Up().Rotated(newDirAx1, pi / 2.),
-        camera->Up().Rotated(newDirAx1, pi),
-        camera->Up().Rotated(newDirAx1, pi * 1.5),
+        camera->Up().Rotated(newDirAx1, MathConst::pi / 2.),
+        camera->Up().Rotated(newDirAx1, MathConst::pi),
+        camera->Up().Rotated(newDirAx1, MathConst::pi * 1.5),
     };
 
     double bestAngle = Precision::Infinite();
@@ -102,26 +100,24 @@ GuiDocument::GuiDocument(const DocumentPtr& doc, GuiApplication* guiApp)
 {
     Expects(!doc.IsNull());
 
-#if OCC_VERSION_HEX >= OCC_VERSION_CHECK(7, 4, 0)
     this->setViewTrihedronMode(ViewTrihedronMode::AisViewCube);
     this->setViewTrihedronCorner(Aspect_TOTP_LEFT_LOWER);
-#else
-    this->setViewTrihedronMode(ViewTrihedronMode::V3dViewZBuffer);
-    this->setViewTrihedronCorner(Aspect_TOTP_LEFT_LOWER);
-#endif
 
     //m_v3dView->SetShadingModel(Graphic3d_TypeOfShadingModel_Pbr);
     // 3D view - Configure stats
     m_v3dView->ChangeRenderingParams().CollectedStats = Graphic3d_RenderingParams::PerfCounters_Extended;
     m_v3dView->ChangeRenderingParams().StatsPosition = new Graphic3d_TransformPers(
-        Graphic3d_TMF_2d, Aspect_TOTP_RIGHT_UPPER, Graphic3d_Vec2i(20, 20)
+        Graphic3d_TMF_2d, Aspect_TOTP_RIGHT_UPPER, NCollection_Vec2<int>{20, 20}
     );
-    // 3D view - Enable anti-aliasing
-    // NOTE Graphic3d_RenderingParams::NbMsaaSamples needs to be set just after an OpenGL is active,
-    //      generally after binding to window
-    //      Can't call Graphic3d_GraphicDriver::InquireLimit(MaxMsaa) here because it needs an
-    //      OpenGL context
-    m_v3dView->ChangeRenderingParams().IsAntialiasingEnabled = true;
+
+    // NOTE
+    // Graphic3d_RenderingParams::NbMsaaSamples needs to be set just after an OpenGL context is
+    // active, generally after binding to window
+    // Can't call Graphic3d_GraphicDriver::InquireLimit(MaxMsaa) here because it needs an
+    // OpenGL context
+
+    // NOTE
+    // Graphic3d_RenderingParams::IsAntialiasingEnabled is applicable only when Method==Graphic3d_RM_RAYTRACING
 
     // 3D view - Set gradient background
     m_v3dView->SetBgGradientColors(
@@ -133,12 +129,12 @@ GuiDocument::GuiDocument(const DocumentPtr& doc, GuiApplication* guiApp)
 
     m_cameraAnimation->setView(m_v3dView);
 
-    for (int i = 0; i < doc->entityCount(); ++i)
-        this->mapEntity(doc->entityTreeNodeId(i));
+    for (TreeNodeId nodeId : doc->allEntityNodeIds())
+        this->mapEntity(nodeId);
 
-    doc->signalEntityAdded.connectSlot(&GuiDocument::onDocumentEntityAdded, this);
-    doc->signalEntityAboutToBeDestroyed.connectSlot(&GuiDocument::onDocumentEntityAboutToBeDestroyed, this);
     m_gfxScene.signalSelectionChanged.connectSlot(&GuiDocument::onGraphicsSelectionChanged, this);
+    m_conns.add(doc->signalEntityAdded.connectSlot(&GuiDocument::onDocumentEntityAdded, this));
+    m_conns.add(doc->signalEntityAboutToBeDestroyed.connectSlot(&GuiDocument::onDocumentEntityAboutToBeDestroyed, this));
 }
 
 Bnd_Box GuiDocument::graphicsBoundingBox(GraphicsBoundingBoxFlags flags) const
@@ -403,6 +399,8 @@ void GuiDocument::setNodeVisible(TreeNodeId nodeId, bool on)
 
 void GuiDocument::setExplodingFactor(double t)
 {
+    Expects(0. <= t && t <= 1.);
+
     m_explodingFactor = t;
     for (const GraphicsEntity& entity : m_vecGraphicsEntity)
         applyExplodingFactor(entity, t);
@@ -427,13 +425,11 @@ bool GuiDocument::processAction(const GraphicsOwnerPtr& gfxOwner)
     if (!gfxOwner)
         return false;
 
-#if OCC_VERSION_HEX >= OCC_VERSION_CHECK(7, 4, 0)
     auto viewCubeOwner = OccHandle<AIS_ViewCubeOwner>::DownCast(gfxOwner);
     if (viewCubeOwner) {
         this->setViewCameraOrientation(viewCubeOwner->MainOrientation(), ViewOrientationFlag_All);
         return true;
     }
-#endif
 
     return false;
 }
@@ -488,8 +484,7 @@ void GuiDocument::setViewTrihedronMode(ViewTrihedronMode mode)
     }
     case ViewTrihedronMode::AisViewCube: {
         if (m_aisViewCube.IsNull()) {
-#if OCC_VERSION_HEX >= OCC_VERSION_CHECK(7, 4, 0)
-            auto aisViewCube = new AIS_ViewCube;
+            auto aisViewCube = makeOccHandle<AIS_ViewCube>();
             m_aisViewCube = aisViewCube;
             aisViewCube->SetBoxColor(Quantity_NOC_GRAY75);
             //aisViewCube->SetFixedAnimationLoop(false);
@@ -501,7 +496,6 @@ void GuiDocument::setViewTrihedronMode(ViewTrihedronMode mode)
             datumAspect->ShadingAspect(Prs3d_DP_XAxis)->SetColor(Quantity_NOC_RED2);
             datumAspect->ShadingAspect(Prs3d_DP_YAxis)->SetColor(Quantity_NOC_GREEN2);
             datumAspect->ShadingAspect(Prs3d_DP_ZAxis)->SetColor(Quantity_NOC_BLUE2);
-#endif
         }
 
         m_v3dView->TriedronErase();
@@ -544,7 +538,6 @@ int GuiDocument::aisViewCubeBoundingSize() const
     if (!m_aisViewCube)
         return 0;
 
-#if OCC_VERSION_HEX >= OCC_VERSION_CHECK(7, 4, 0)
     auto hnd = OccHandle<AIS_ViewCube>::DownCast(m_aisViewCube);
     auto size =
         2 * (hnd->Size()
@@ -558,18 +551,11 @@ int GuiDocument::aisViewCubeBoundingSize() const
         + hnd->FontHeight()
     ;
     return std::lround(size);
-#else
-    return 0;
-#endif
 }
 
-bool GuiDocument::isAisViewCubeObject([[maybe_unused]] const GraphicsObjectPtr& gfxObject)
+bool GuiDocument::isAisViewCubeObject(const GraphicsObjectPtr& gfxObject)
 {
-#if OCC_VERSION_HEX >= OCC_VERSION_CHECK(7, 4, 0)
     return !OccHandle<AIS_ViewCube>::DownCast(gfxObject).IsNull();
-#else
-    return false;
-#endif
 }
 
 const GuiDocument::GradientBackground& GuiDocument::defaultGradientBackground()
@@ -641,56 +627,71 @@ void GuiDocument::onGraphicsSelectionChanged()
         appSelectionModel->remove(vecRemoved);
 }
 
+void GuiDocument::mapLeafTreeNode(
+        TreeNodeId leafNodeId, GraphicsObjectPtr gfxProduct, GraphicsEntity* gfxEntity
+    )
+{
+    if (!gfxEntity)
+        return;
+
+    const Tree<TDF_Label>& docModelTree = m_document->modelTree();
+
+    if (!docModelTree.nodeIsRoot(leafNodeId)) {
+        const auto parentNodeId = docModelTree.nodeParent(leafNodeId);
+        const auto parentNodeLabel = docModelTree.nodeData(parentNodeId);
+        if (XCaf::isShapeReference(parentNodeLabel) && m_document->xcaf().hasShapeColor(parentNodeLabel)) {
+            // Parent node is a reference and it redefines color attribute, so the graphics can't be
+            // shared with the product
+            auto gfxObject = m_guiApp->createGraphicsObject(parentNodeLabel);
+            if (!gfxObject)
+                return;
+
+            const auto grandParentNodeId = docModelTree.nodeParent(parentNodeId);
+            const auto locGrandParentShape = XCaf::shapeAbsoluteLocation(docModelTree, grandParentNodeId);
+            gfxObject->SetLocalTransformation(locGrandParentShape);
+            gfxEntity->vecObject.emplace_back(gfxObject);
+        }
+        else {
+            auto gfxInstance = makeOccHandle<AIS_ConnectedInteractive>();
+            gfxInstance->Connect(gfxProduct, XCaf::shapeAbsoluteLocation(docModelTree, leafNodeId));
+            gfxInstance->SetDisplayMode(gfxProduct->DisplayMode());
+            gfxInstance->Attributes()->SetFaceBoundaryDraw(gfxProduct->Attributes()->FaceBoundaryDraw());
+            gfxInstance->SetOwner(gfxProduct->GetOwner());
+            gfxEntity->vecObject.emplace_back(gfxInstance);
+        }
+
+        if (XCaf::isShapeReference(parentNodeLabel))
+            leafNodeId = docModelTree.nodeParent(leafNodeId);
+    }
+    else {
+        gfxEntity->vecObject.emplace_back(gfxProduct);
+    }
+
+    const GraphicsEntity::Object& lastGfxObject = gfxEntity->vecObject.back();
+    gfxEntity->mapTreeNodeGfxObject.insert({ leafNodeId, lastGfxObject.ptr });
+    gfxEntity->mapGfxObjectTreeNode.insert({ lastGfxObject.ptr, leafNodeId });
+}
+
 void GuiDocument::mapEntity(TreeNodeId entityTreeNodeId)
 {
     const Tree<TDF_Label>& docModelTree = m_document->modelTree();
+
     GraphicsEntity gfxEntity;
     gfxEntity.treeNodeId = entityTreeNodeId;
-    std::unordered_map<TDF_Label, GraphicsObjectPtr> mapLabelGfxProduct;
 
+    std::unordered_map<TDF_Label, GraphicsObjectPtr> mapLabelGfxProduct;
     traverseTree(entityTreeNodeId, docModelTree, [&](TreeNodeId id) {
-        const TDF_Label nodeLabel = docModelTree.nodeData(id);
         if (docModelTree.nodeIsLeaf(id)) {
+            const TDF_Label nodeLabel = docModelTree.nodeData(id);
             GraphicsObjectPtr gfxProduct = CppUtils::findValue(nodeLabel, mapLabelGfxProduct);
             if (!gfxProduct) {
                 gfxProduct = m_guiApp->createGraphicsObject(nodeLabel);
-                if (!gfxProduct)
-                    return;
-
-                mapLabelGfxProduct.insert({ nodeLabel, gfxProduct });
+                if (gfxProduct)
+                    mapLabelGfxProduct.insert({ nodeLabel, gfxProduct });
             }
 
-            if (!docModelTree.nodeIsRoot(id)) {
-                const TreeNodeId parentNodeId = docModelTree.nodeParent(id);
-                const TDF_Label parentNodeLabel = docModelTree.nodeData(parentNodeId);
-                if (XCaf::isShapeReference(parentNodeLabel) && m_document->xcaf().hasShapeColor(parentNodeLabel)) {
-                    // Parent node is a reference and it redefines color attribute, so the graphics
-                    // can't be shared with the product
-                    auto gfxObject = m_guiApp->createGraphicsObject(parentNodeLabel);
-                    const TreeNodeId grandParentNodeId = docModelTree.nodeParent(parentNodeId);
-                    const TopLoc_Location locGrandParentShape = XCaf::shapeAbsoluteLocation(docModelTree, grandParentNodeId);
-                    gfxObject->SetLocalTransformation(locGrandParentShape);
-                    gfxEntity.vecObject.push_back(gfxObject);
-                }
-                else {
-                    auto gfxInstance = new AIS_ConnectedInteractive;
-                    gfxInstance->Connect(gfxProduct, XCaf::shapeAbsoluteLocation(docModelTree, id));
-                    gfxInstance->SetDisplayMode(gfxProduct->DisplayMode());
-                    gfxInstance->Attributes()->SetFaceBoundaryDraw(gfxProduct->Attributes()->FaceBoundaryDraw());
-                    gfxInstance->SetOwner(gfxProduct->GetOwner());
-                    gfxEntity.vecObject.push_back(GraphicsObjectPtr(gfxInstance));
-                }
-
-                if (XCaf::isShapeReference(parentNodeLabel))
-                    id = docModelTree.nodeParent(id);
-            }
-            else {
-                gfxEntity.vecObject.push_back(gfxProduct);
-            }
-
-            const GraphicsEntity::Object& lastGfxObject = gfxEntity.vecObject.back();
-            gfxEntity.mapTreeNodeGfxObject.insert({ id, lastGfxObject.ptr });
-            gfxEntity.mapGfxObjectTreeNode.insert({ lastGfxObject.ptr, id });
+            if (gfxProduct)
+                this->mapLeafTreeNode(id, gfxProduct, &gfxEntity);
         }
     });
 
@@ -772,21 +773,19 @@ void GuiDocument::configureViewCubeSizes()
     const int viewCubePxFontHeight = 12;
     const int viewCubePxOffsetXY = 90;
 
-#if OCC_VERSION_HEX >= OCC_VERSION_CHECK(7, 4, 0)
     auto viewCube = OccHandle<AIS_ViewCube>::DownCast(m_aisViewCube);
     if (viewCube) {
         viewCube->SetSize(viewCubePxSize * m_devicePixelRatio, true/*adaptOtherParams*/);
         viewCube->SetFontHeight(viewCubePxFontHeight * m_devicePixelRatio);
         const int offsetXY = std::lround(viewCubePxOffsetXY * m_devicePixelRatio);
         viewCube->SetTransformPersistence(
-            new Graphic3d_TransformPers(
+            makeOccHandle<Graphic3d_TransformPers>(
                 Graphic3d_TMF_TriedronPers,
                 m_viewTrihedronCorner,
-                Graphic3d_Vec2i{offsetXY, offsetXY}
+                NCollection_Vec2<int>{offsetXY, offsetXY}
             )
         );
     }
-#endif
 }
 
 } // namespace Mayo

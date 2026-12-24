@@ -143,7 +143,7 @@ void visitDirectChildren(TreeNodeId id, const Tree<U>& tree, const FN& callback)
 // -- Implementation
 // --
 
-template<typename T> Tree<T>::Tree() {}
+template<typename T> Tree<T>::Tree() = default;
 
 template<typename T> TreeNodeId Tree<T>::nodeSiblingPrevious(TreeNodeId id) const
 {
@@ -177,7 +177,7 @@ template<typename T> TreeNodeId Tree<T>::nodeParent(TreeNodeId id) const
 
 template<typename T> TreeNodeId Tree<T>::nodeRoot(TreeNodeId id) const
 {
-    if (id == 0)
+    if (!this->ptrNode(id))
         return 0;
 
     while (!this->nodeIsRoot(id))

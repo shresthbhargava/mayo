@@ -6,6 +6,7 @@
 #include "command_system_information_occopengl.h"
 
 #include "../base/meta_enum.h"
+#include "../base/occt_ncollection_indexed_datamap_of_stringstring.h"
 #include "../base/string_conv.h"
 
 #include <OpenGl_Context.hxx>
@@ -21,9 +22,9 @@ OccOpenGlInfos getOccOpenGlInfos()
 
     OccOpenGlInfos infos;
 
-    TColStd_IndexedDataMapOfStringString dict;
+    NCollection_IndexedDataMapOfStringString dict;
     occContext.DiagnosticInformation(dict, Graphic3d_DiagnosticInfo_Basic);
-    for (TColStd_IndexedDataMapOfStringString::Iterator it(dict); it.More(); it.Next())
+    for (NCollection_IndexedDataMapOfStringString::Iterator it(dict); it.More(); it.Next())
         infos[to_stdString(it.Key())] = to_stdString(it.Value());
 
     infos["MaxDegreeOfAnisotropy"] = occContext.MaxDegreeOfAnisotropy();
@@ -34,11 +35,9 @@ OccOpenGlInfos getOccOpenGlInfos()
     infos["HasRayTracingAdaptiveSampling"] = occContext.HasRayTracingAdaptiveSampling();
     infos["UseVBO"] = occContext.ToUseVbo();
 
-#if OCC_VERSION_HEX >= 0x070400
     infos["MaxDumpSizeX"] = occContext.MaxDumpSizeX();
     infos["MaxDumpSizeY"] = occContext.MaxDumpSizeY();
     infos["HasRayTracingAdaptiveSamplingAtomic"] = occContext.HasRayTracingAdaptiveSamplingAtomic();
-#endif
 
 #if OCC_VERSION_HEX >= 0x070500
     infos["HasTextureBaseLevel"] = occContext.HasTextureBaseLevel();

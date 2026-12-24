@@ -11,6 +11,7 @@
 #include "../qtcommon/qstring_conv.h"
 #include "../qtcommon/qtcore_utils.h"
 #include "app_module.h"
+#include "app_module_properties.h"
 #include "qstring_utils.h"
 #include "qtgui_utils.h"
 #include "qtwidgets_utils.h"
@@ -33,7 +34,7 @@ class PropertyEditorI18N { Q_DECLARE_TR_FUNCTIONS(Mayo::PropertyEditorI18N) };
 namespace {
 
 // Helper that returns an empty widget with stretch-based horizontal space
-static QWidget* hSpacerWidget(QWidget* parent, int stretch = 1)
+QWidget* hSpacerWidget(QWidget* parent, int stretch = 1)
 {
     auto widget = new QWidget(parent);
     QSizePolicy sp = widget->sizePolicy();
@@ -196,7 +197,7 @@ struct PropertyOccColorEditor : public InterfacePropertyEditor, public QWidget {
             auto dlg = new QColorDialog(frame);
             dlg->setCurrentColor(QtGuiUtils::toQColor(property->value()));
             QObject::connect(dlg, &QColorDialog::colorSelected, [=](const QColor& c) {
-                property->setValue(QtGuiUtils::toColor<Quantity_Color>(c));
+                property->setValue(QtGuiUtils::toPreferredColorSpace(c));
                 this->syncWithProperty();
             });
             QtWidgetsUtils::asyncDialogExec(dlg);

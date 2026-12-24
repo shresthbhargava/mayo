@@ -29,17 +29,17 @@ namespace Mayo::IO {
 
 namespace {
 
-static TopoDS_Shape asShape(const DocumentPtr& doc)
+TopoDS_Shape asShape(const DocumentPtr& doc)
 {
     TopoDS_Shape shape;
 
     if (doc->entityCount() == 1) {
-        shape = XCaf::shape(doc->entityLabel(0));
+        shape = XCaf::shape(doc->firstEntityNodeLabel());
     }
     else if (doc->entityCount() > 1) {
         TopoDS_Compound cmpd = BRepUtils::makeEmptyCompound();
-        for (int i = 0; i < doc->entityCount(); ++i)
-            BRepUtils::addShape(&cmpd, XCaf::shape(doc->entityLabel(i)));
+        for (TreeNodeId nodeId : doc->allEntityNodeIds())
+            BRepUtils::addShape(&cmpd, XCaf::shape(doc->modelTreeNodeLabel(nodeId)));
 
         shape = cmpd;
     }
@@ -55,7 +55,7 @@ struct OccStlWriterI18N {
 
 class OccStlWriter::Properties : public PropertyGroup {
 public:
-    Properties(PropertyGroup* parentGroup)
+    explicit Properties(PropertyGroup* parentGroup)
         : PropertyGroup(parentGroup)
     {
         this->targetFormat.mutableEnumeration().changeTrContext(OccStlWriterI18N::textIdContext());
@@ -76,7 +76,7 @@ bool OccStlReader::readFile(const FilePath& filepath, TaskProgress* progress)
     return !m_mesh.IsNull();
 }
 
-TDF_LabelSequence OccStlReader::transfer(DocumentPtr doc, TaskProgress* /*progress*/)
+NCollection_Sequence<TDF_Label> OccStlReader::transfer(DocumentPtr doc, TaskProgress* /*progress*/)
 {
     if (m_mesh.IsNull())
         return {};
@@ -115,14 +115,8 @@ bool OccStlWriter::writeFile(const FilePath& filepath, [[maybe_unused]]TaskProgr
             if (mesh.IsNull())
                 facesMeshed = false;
         });
-        if (!facesMeshed) {
-#if OCC_VERSION_HEX <= OCC_VERSION_CHECK(7, 3, 0)
-            this->messenger()->emitError(OccStlWriterI18N::textIdTr("Not all BRep faces are meshed"));
-            return false; // Continuing would crash
-#else
+        if (!facesMeshed)
             this->messenger()->emitWarning(OccStlWriterI18N::textIdTr("Not all BRep faces are meshed"));
-#endif
-        }
 
         StlAPI_Writer writer;
         writer.ASCIIMode() = m_params.format == Format::Ascii;

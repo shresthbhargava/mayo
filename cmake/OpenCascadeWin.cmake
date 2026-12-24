@@ -80,6 +80,8 @@ if(OpenCASCADE_FOUND)
         list(REMOVE_ITEM OpenCASCADE_3RDPARTY_BINARY_DIRS ${OpenCASCADE_QT_BINDIR})
     endif()
 
+    list(REMOVE_DUPLICATES OpenCASCADE_3RDPARTY_BINARY_DIRS)
+
     # Create imported target for each toolkit
     set(
         OpenCASCADE_TOOLKITS
@@ -109,11 +111,9 @@ if(OpenCASCADE_FOUND)
         endif()
     endif()
 
-    if(OpenCASCADE_VERSION VERSION_GREATER_EQUAL 7.4.0)
-        list(APPEND OpenCASCADE_TOOLKITS  TKRWMesh)
-        if(OpenCASCADE_VERSION VERSION_GREATER_EQUAL 7.8.0)
-            list(APPEND OpenCASCADE_TOOLKITS  TKDEOBJ TKDEGLTF)
-        endif()
+    list(APPEND OpenCASCADE_TOOLKITS  TKRWMesh)
+    if(OpenCASCADE_VERSION VERSION_GREATER_EQUAL 7.8.0)
+        list(APPEND OpenCASCADE_TOOLKITS  TKDEOBJ TKDEGLTF)
     endif()
 
     foreach(OccTK ${OpenCASCADE_TOOLKITS})

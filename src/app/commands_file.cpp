@@ -6,12 +6,15 @@
 #include "commands_file.h"
 
 #include "../base/application.h"
+#include "../base/io_parameters_provider.h"
 #include "../base/io_system.h"
 #include "../base/task_manager.h"
 #include "../gui/gui_application.h"
 #include "../qtcommon/filepath_conv.h"
 #include "../qtcommon/qstring_conv.h"
 #include "app_module.h"
+#include "app_module_properties.h"
+#include "brep_meshing.h"
 #include "recent_files.h"
 #include "theme.h"
 
@@ -78,14 +81,11 @@ struct OpenFileNames {
     std::vector<FilePath> listFilepath;
     ImportExportSettings lastIoSettings;
 
-    enum GetOption {
-        GetOne,
-        GetMany
-    };
+    enum class GetOption { One, Many };
 
     static OpenFileNames get(
             QWidget* parentWidget,
-            OpenFileNames::GetOption option = OpenFileNames::GetMany
+            OpenFileNames::GetOption option = OpenFileNames::GetOption::Many
         )
     {
         OpenFileNames result;
@@ -96,11 +96,14 @@ struct OpenFileNames {
 
         const QString allFilesFilter = Command::tr("All files(*.*)");
         listFormatFilter.append(allFilesFilter);
+        if (!listFormatFilter.contains(result.lastIoSettings.selectedFilter))
+            result.lastIoSettings.selectedFilter = allFilesFilter;
+
         const QString dlgTitle = Command::tr("Select Part File");
         const QString dlgOpenDir = filepathTo<QString>(result.lastIoSettings.openDir);
         const QString dlgFilter = listFormatFilter.join(QLatin1String(";;"));
         QString* dlgPtrSelFilter = &result.lastIoSettings.selectedFilter;
-        if (option == OpenFileNames::GetOne) {
+        if (option == OpenFileNames::GetOption::One) {
             const QString strFilepath =
                 QFileDialog::getOpenFileName(
                     parentWidget, dlgTitle, dlgOpenDir, dlgFilter, dlgPtrSelFilter
@@ -135,6 +138,17 @@ QString strFilepathQuoted(const QString& filepath)
     }
 
     return filepath;
+}
+
+std::vector<FilePath> getLocalFilePaths(const QList<QUrl>& listUrl)
+{
+    std::vector<FilePath> filePaths;
+    for (const QUrl& url : listUrl) {
+        if (url.isLocalFile())
+            filePaths.push_back(filepathFrom(url.toLocalFile()));
+    }
+
+    return filePaths;
 }
 
 } // namespace
@@ -172,25 +186,25 @@ void FileCommandTools::openDocumentsFromList(IAppContext* context, gsl::span<con
             const TaskId taskId = context->taskMgr()->newTask([=](TaskProgress* progress) {
                 QElapsedTimer chrono;
                 chrono.start();
-                const bool okImport =
-                    appModule->ioSystem()->importInDocument()
-                        .targetDocument(app->findDocumentByIdentifier(newDocId))
-                        .withFilepath(fp)
-                        .withParametersProvider(appModule)
-                        .withEntityPostProcess([=](TDF_Label labelEntity, TaskProgress* progress) {
-                            appModule->computeBRepMesh(labelEntity, progress);
-                        })
-                        .withEntityPostProcessRequiredIf(&IO::formatProvidesBRep)
-                        .withEntityPostProcessInfoProgress(20, Command::textIdTr("Mesh BRep shapes"))
-                        .withMessenger(appModule)
-                        .withTaskProgress(progress)
-                    .execute();
+                const bool okImport = appModule->ioSystem()->importInDocument(
+                    IO::System::ArgsImport()
+                    .setTargetDocument(app->findDocumentByIdentifier(newDocId))
+                    .setFilepath(fp)
+                    .setParametersProvider(appModule->ioParametersProvider())
+                    .setEntityPostProcess([=](TDF_Label labelEntity, TaskProgress* progress) {
+                        BRepMeshingUtils::compute(labelEntity, appModule->properties()->meshingOptions(), progress);
+                    })
+                    .setEntityPostProcessRequiredIf(&IO::formatProvidesBRep)
+                    .setEntityPostProcessInfoProgress(20, Command::textIdTr("Mesh BRep shapes"))
+                    .setMessenger(appModule)
+                    .setTaskProgress(progress)
+                );
                 if (okImport)
                     appModule->emitInfo(fmt::format(Command::textIdTr("Import time: {}ms"), chrono.elapsed()));
             });
             context->taskMgr()->setTitle(taskId, fp.stem().u8string());
             context->taskMgr()->run(taskId);
-            appModule->prependRecentFile(fp);
+            appModule->properties()->recentFiles.prepend(fp);
         }
         else {
             if (listFilePath.size() == 1)
@@ -230,19 +244,19 @@ void FileCommandTools::importInDocument(
 
         auto appModule = AppModule::get();
         auto doc = appModule->application()->findDocumentByIdentifier(targetDocId);
-        const bool okImport =
-            appModule->ioSystem()->importInDocument()
-                .targetDocument(doc)
-                .withFilepaths(arrayFilePaths)
-                .withParametersProvider(appModule)
-                .withEntityPostProcess([=](TDF_Label labelEntity, TaskProgress* progress) {
-                    appModule->computeBRepMesh(labelEntity, progress);
-                })
-                .withEntityPostProcessRequiredIf(&IO::formatProvidesBRep)
-                .withEntityPostProcessInfoProgress(20, Command::textIdTr("Mesh BRep shapes"))
-                .withMessenger(appModule)
-                .withTaskProgress(progress)
-            .execute();
+        const bool okImport = appModule->ioSystem()->importInDocument(
+            IO::System::ArgsImport()
+            .setTargetDocument(doc)
+            .setFilepaths(arrayFilePaths)
+            .setParametersProvider(appModule->ioParametersProvider())
+            .setEntityPostProcess([=](TDF_Label labelEntity, TaskProgress* progress) {
+                BRepMeshingUtils::compute(labelEntity, appModule->properties()->meshingOptions(), progress);
+            })
+            .setEntityPostProcessRequiredIf(&IO::formatProvidesBRep)
+            .setEntityPostProcessInfoProgress(20, Command::textIdTr("Mesh BRep shapes"))
+            .setMessenger(appModule)
+            .setTaskProgress(progress)
+        );
         if (okImport)
             appModule->emitInfo(fmt::format(Command::textIdTr("Import time: {}ms"), chrono.elapsed()));
     });
@@ -274,7 +288,7 @@ CommandNewDocument::CommandNewDocument(IAppContext* context)
 void CommandNewDocument::execute()
 {
     static unsigned docSequenceId = 0;
-    auto docPtr = this->app()->newDocument(Document::Format::Binary);
+    auto docPtr = this->app()->newDocument();
     docPtr->setName(to_stdString(Command::tr("Anonymous%1").arg(++docSequenceId)));
 }
 
@@ -310,14 +324,8 @@ bool CommandOpenDocuments::eventFilter(QObject* watched, QEvent* event)
         else if (event->type() == QEvent::Drop) {
             auto dropEvent = static_cast<QDropEvent*>(event);
             const QList<QUrl> listUrl = dropEvent->mimeData()->urls();
-            std::vector<FilePath> listFilePath;
-            for (const QUrl& url : listUrl) {
-                if (url.isLocalFile())
-                    listFilePath.push_back(filepathFrom(url.toLocalFile()));
-            }
-
             dropEvent->acceptProposedAction();
-            FileCommandTools::openDocumentsFromList(this->context(), listFilePath);
+            FileCommandTools::openDocumentsFromList(this->context(), getLocalFilePaths(listUrl));
             return true;
         }
         else {
@@ -335,7 +343,7 @@ CommandRecentFiles::CommandRecentFiles(IAppContext* context)
     action->setText(Command::tr("Recent files"));
 }
 
-CommandRecentFiles::CommandRecentFiles(IAppContext* context, QMenu* containerMenu)
+CommandRecentFiles::CommandRecentFiles(IAppContext* context, const QMenu* containerMenu)
     : CommandRecentFiles(context)
 {
     QObject::connect(containerMenu, &QMenu::aboutToShow, this, &CommandRecentFiles::recreateEntries);
@@ -446,15 +454,15 @@ void CommandExportSelectedApplicationItems::execute()
     const TaskId taskId = this->taskMgr()->newTask([=](TaskProgress* progress) {
         QElapsedTimer chrono;
         chrono.start();
-        const bool okExport =
-            appModule->ioSystem()->exportApplicationItems()
-                .targetFile(filepathFrom(strFilepath))
-                .targetFormat(format)
-                .withItems(this->guiApp()->selectionModel()->selectedItems())
-                .withParameters(appModule->findWriterParameters(format))
-                .withMessenger(appModule)
-                .withTaskProgress(progress)
-            .execute();
+        const bool okExport = appModule->ioSystem()->exportItems(
+            IO::System::ArgsExport()
+            .setTargetFile(filepathFrom(strFilepath))
+            .setTargetFormat(format)
+            .setItems(this->guiApp()->selectionModel()->selectedItems())
+            .setParameters(appModule->ioParametersProvider()->findWriterParameters(format))
+            .setMessenger(appModule)
+            .setTaskProgress(progress)
+        );
         if (okExport)
             appModule->emitInfo(fmt::format(Command::textIdTr("Export time: {}ms"), chrono.elapsed()));
     });
@@ -557,7 +565,7 @@ void CommandCloseAllDocumentsExceptCurrent::execute()
     for (GuiDocument* guiDoc : this->guiApp()->guiDocuments())
         vecGuiDoc.push_back(guiDoc);
 
-    for (GuiDocument* guiDoc : vecGuiDoc) {
+    for (const GuiDocument* guiDoc : vecGuiDoc) {
         if (guiDoc != currentGuiDoc)
             FileCommandTools::closeDocument(this->context(), guiDoc->document()->identifier());
     }

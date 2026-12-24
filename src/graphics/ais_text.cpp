@@ -5,6 +5,8 @@
 
 #include "ais_text.h"
 
+#include "../base/geom_utils.h"
+
 #include <gp_Pnt.hxx>
 #include <Graphic3d_AspectText3d.hxx>
 #include <OSD_Environment.hxx>
@@ -148,14 +150,10 @@ void AIS_Text::Compute(
 {
     for (unsigned i = 0; i < this->textCount(); ++i) {
         Prs3d_Text::Draw(
-#if OCC_VERSION_HEX >= 0x070400
-                    pres->CurrentGroup(),
-#else
-                    Prs3d_Root::CurrentGroup(pres),
-#endif
-                    this->presentationTextAspect(i),
-                    this->text(i),
-                    this->position(i)
+            pres->CurrentGroup(),
+            this->presentationTextAspect(i),
+            this->text(i),
+            this->position(i)
         );
     }
 }
@@ -172,9 +170,9 @@ AIS_Text::TextProperties::TextProperties()
 bool AIS_Text::TextProperties::operator==(const AIS_Text::TextProperties& other) const
 {
     return m_font == other.m_font
-            && m_position.SquareDistance(other.m_position) < Precision::Confusion()
-            && m_text == other.m_text
-            && m_aspect == other.m_aspect;
+           && GeomUtils::equal(m_position, other.m_position)
+           && m_text == other.m_text
+           && m_aspect == other.m_aspect;
 }
 
 } // namespace Mayo

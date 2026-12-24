@@ -46,13 +46,15 @@ public:
     const XCaf& xcaf() const { return m_xcaf; }
 
     TDF_Label rootLabel() const;
-    bool isEntity(TreeNodeId nodeId);
+
     int entityCount() const;
-    TDF_Label entityLabel(int index) const;
-    TreeNodeId entityTreeNodeId(int index) const;
-    DocumentTreeNode entityTreeNode(int index) const;
+    bool isEntity(TreeNodeId nodeId) const;
+    gsl::span<const TreeNodeId> allEntityNodeIds() const;
+    TreeNodeId firstEntityNodeId() const;
+    TDF_Label  firstEntityNodeLabel() const;
 
     const Tree<TDF_Label>& modelTree() const { return m_modelTree; }
+    TDF_Label modelTreeNodeLabel(TreeNodeId nodeId) const;
     void rebuildModelTree();
 
     static DocumentPtr findFrom(const TDF_Label& label);
@@ -64,7 +66,7 @@ public:
     TDF_Label newEntityShapeLabel();
 
     void addEntityTreeNode(const TDF_Label& label);
-    void addEntityTreeNodeSequence(const TDF_LabelSequence& seqLabel);
+    void addEntityTreeNodeSequence(const NCollection_Sequence<TDF_Label>& seqLabel);
     void destroyEntity(TreeNodeId entityTreeNodeId);
 
     // Signals
@@ -80,7 +82,7 @@ public: // -- from TDocStd_Document
     DEFINE_STANDARD_RTTI_INLINE(Document, TDocStd_Document)
 
 private:
-    Document(const ApplicationPtr& app);
+    Document(const ApplicationPtr& app, Format format);
     ~Document();
 
     friend class Application;

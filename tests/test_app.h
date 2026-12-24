@@ -17,6 +17,9 @@ namespace Mayo {
 class TestApp : public QObject {
     Q_OBJECT
 private slots:
+    void BRepMeshingUtils_compute_allQualityLevels_test();
+    void BRepMeshingUtils_compute_userDefined_test();
+
     void DocumentFilesWatcher_test();
 
     void FilePathConv_test();
@@ -34,6 +37,13 @@ private slots:
     void StringConv_test();
 
     void QtGuiUtils_test();
+    void QtGuiUtils_toOccPixmap_test();
+    void QtGuiUtils_toOccPixmap_nullPixmap_test();
+    void QtGuiUtils_toOccPixmap_copy_test();
+    void QtGuiUtils_toColor_test();
+    void QtGuiUtils_toColor_test_data();
+    void QtGuiUtils_toColor_NameOfColor_test();
+    void QtGuiUtils_toColor_NameOfColor_test_data();
 
     void initTestCase();
     void cleanupTestCase();

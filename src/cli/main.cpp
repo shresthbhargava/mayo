@@ -4,6 +4,7 @@
 ****************************************************************************/
 
 #include "../app/app_module.h"
+#include "../app/app_module_properties.h"
 #include "../app/library_info.h"
 #include "../base/application.h"
 #include "../base/io_system.h"
@@ -15,7 +16,6 @@
 #include "../gui/gui_application.h"
 #include "../io_assimp/io_assimp.h"
 #include "../io_dxf/io_dxf.h"
-#include "../io_gmio/io_gmio.h"
 #include "../io_image/io_image.h"
 #include "../io_occ/io_occ.h"
 #include "../io_off/io_off_reader.h"
@@ -28,6 +28,7 @@
 #include "../qtcommon/filepath_conv.h"
 #include "../qtcommon/log_message_handler.h"
 #include "../qtcommon/qstring_conv.h"
+#include "../qtcommon/qtcore_utils.h"
 #include "cli_export.h"
 #include "console.h"
 #include <common/mayo_version.h>
@@ -37,7 +38,6 @@
 #include <QtCore/QDir>
 #include <QtCore/QLibraryInfo>
 #include <QtCore/QSettings>
-#include <QtCore/QTimer>
 #include <QtCore/QTranslator>
 
 #include <OpenGl_GraphicDriver.hxx>
@@ -342,9 +342,6 @@ static void initGui(GuiApplication* guiApp)
         return;
 
     guiApp->setAutomaticDocumentMapping(false); // GuiDocument objects aren't needed
-    setFunctionCreateGraphicsDriver([]{
-        return makeOccHandle<OpenGl_GraphicDriver>(GraphicsUtils::AspectDisplayConnection_create());
-    });
     guiApp->addGraphicsObjectDriver(makeOccHandle<GraphicsShapeObjectDriver>());
     guiApp->addGraphicsObjectDriver(makeOccHandle<GraphicsMeshObjectDriver>());
     guiApp->addGraphicsObjectDriver(makeOccHandle<GraphicsPointCloudObjectDriver>());
@@ -411,17 +408,14 @@ static int runApp(QCoreApplication* qtApp)
     appModule->addLibraryInfo(
         IO::AssimpLib::strName(), IO::AssimpLib::strVersion(), IO::AssimpLib::strVersionDetails()
     );
-    appModule->addLibraryInfo(
-        IO::GmioLib::strName(), IO::GmioLib::strVersion(), IO::GmioLib::strVersionDetails()
-    );
     TextId::addTranslatorFunction(&qtAppTranslate); // Set Qt i18n backend
 #ifdef MAYO_OS_WINDOWS
     initOpenCascadeEnvironment("opencascade.conf");
 #endif
 
     // Initialize Gui application
-    auto guiApp = new GuiApplication(app);
-    initGui(guiApp);
+    auto guiApp = std::make_unique<GuiApplication>(app);
+    initGui(guiApp.get());
 
     // Register I/O objects
     IO::System* ioSystem = appModule->ioSystem();
@@ -433,8 +427,7 @@ static int runApp(QCoreApplication* qtApp)
     ioSystem->addFactoryWriter(std::make_unique<IO::OccFactoryWriter>());
     ioSystem->addFactoryWriter(std::make_unique<IO::OffFactoryWriter>());
     ioSystem->addFactoryWriter(std::make_unique<IO::PlyFactoryWriter>());
-    ioSystem->addFactoryWriter(IO::GmioFactoryWriter::create());
-    ioSystem->addFactoryWriter(std::make_unique<IO::ImageFactoryWriter>(guiApp));
+    ioSystem->addFactoryWriter(std::make_unique<IO::ImageFactoryWriter>(guiApp.get()));
     IO::addPredefinedFormatProbes(ioSystem);
     appModule->properties()->IO_bindParameters(ioSystem);
     appModule->properties()->retranslate();
@@ -470,7 +463,7 @@ static int runApp(QCoreApplication* qtApp)
         }
     }
     else {
-        QTimer::singleShot(0, qtApp, [=]{
+        QtCoreUtils::postOnMainThread([=]{
             CliExportArgs cliArgs;
             cliArgs.progressReport = args.progressReport;
             cliArgs.filesToOpen = args.listFilepathToOpen;

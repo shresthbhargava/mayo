@@ -25,14 +25,16 @@ public:
 
     // Iterator over Documents contained in an Application
     struct DocumentIterator : private CDF_DirectoryIterator {
-        DocumentIterator(const ApplicationPtr& app);
-        DocumentIterator(const Application* app);
+        explicit DocumentIterator(const ApplicationPtr& app);
+        explicit DocumentIterator(const Application* app);
         bool hasNext() const;
         void next();
         DocumentPtr current() const;
         int currentIndex() const { return m_currentIndex; }
     private:
-        int m_currentIndex = 0;
+        bool skipForeignDocuments();
+        const Application* m_app{nullptr};
+        int m_currentIndex{-1};
     };
 
     int documentCount() const;
@@ -83,7 +85,7 @@ public: // -- from TDocStd_Application
 
     DEFINE_STANDARD_RTTI_INLINE(Application, XCAFApp_Application)
 
-private: // Implementation
+private:
     friend class Document;
 
     void notifyDocumentAboutToClose(Document::Identifier docIdent);

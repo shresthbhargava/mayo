@@ -5,13 +5,11 @@
 
 #include "graphics_mesh_data_source.h"
 
+#include "../base/geom_utils.h"
 #include "../base/mesh_utils.h"
 
 #include <Precision.hxx>
 #include <Standard_Type.hxx>
-#include <TColgp_SequenceOfXYZ.hxx>
-#include <TColStd_DataMapOfIntegerInteger.hxx>
-#include <TColStd_DataMapOfIntegerReal.hxx>
 
 namespace Mayo {
 
@@ -20,7 +18,7 @@ GraphicsMeshDataSource::GraphicsMeshDataSource(const OccHandle<Poly_Triangulatio
 {
     if (!m_mesh.IsNull()) {
         const int lenCoords = m_mesh->NbNodes();
-        m_nodeCoords = makeOccHandle<TColStd_HArray2OfReal>(1, lenCoords, 1, 3);
+        m_nodeCoords = makeOccHandle<NCollection_HArray2OfReal>(1, lenCoords, 1, 3);
 
         for(int i = 1; i <= lenCoords; ++i) {
             m_nodes.Add(i);
@@ -30,10 +28,10 @@ GraphicsMeshDataSource::GraphicsMeshDataSource(const OccHandle<Poly_Triangulatio
             m_nodeCoords->SetValue(i, 3, xyz.Z());
         }
 
-        const Poly_Array1OfTriangle& aSeq = MeshUtils::triangles(m_mesh);
+        const NCollection_Array1<Poly_Triangle>& aSeq = MeshUtils::triangles(m_mesh);
         const int lenTriangles = aSeq.Length();
-        m_elemNormals = makeOccHandle<TColStd_HArray2OfReal>(1, lenTriangles, 1, 3);
-        m_elemNodes = makeOccHandle<TColStd_HArray2OfInteger>(1, lenTriangles, 1, 3);
+        m_elemNormals = makeOccHandle<NCollection_HArray2OfReal>(1, lenTriangles, 1, 3);
+        m_elemNodes = makeOccHandle<NCollection_HArray2OfInteger>(1, lenTriangles, 1, 3);
 
         for(int i = 1; i <= lenTriangles; ++i ) {
             m_elements.Add(i);
@@ -46,7 +44,7 @@ GraphicsMeshDataSource::GraphicsMeshDataSource(const OccHandle<Poly_Triangulatio
             const gp_Vec aV2(m_mesh->Node(V[1]), m_mesh->Node(V[2]));
 
             gp_Vec aN = aV1.Crossed(aV2);
-            if (aN.SquareMagnitude() > Precision::SquareConfusion())
+            if (!GeomUtils::isNull(aN))
                 aN.Normalize();
             else
                 aN.SetCoord(0.0, 0.0, 0.0);
@@ -64,7 +62,7 @@ GraphicsMeshDataSource::GraphicsMeshDataSource(const OccHandle<Poly_Triangulatio
 bool GraphicsMeshDataSource::GetGeom(
         const int ID,
         const bool IsElement,
-        TColStd_Array1OfReal& Coords,
+        NCollection_Array1<double>& Coords,
         int& NbNodes,
         MeshVS_EntityType& Type
     ) const
@@ -108,7 +106,7 @@ bool GraphicsMeshDataSource::GetGeomType(const int, const bool IsElement, MeshVS
     return true;
 }
 
-bool GraphicsMeshDataSource::GetNodesByElement(const int ID, TColStd_Array1OfInteger& theNodeIDs, int& /*theNbNodes*/) const
+bool GraphicsMeshDataSource::GetNodesByElement(const int ID, NCollection_Array1<int>& theNodeIDs, int& theNbNodes) const
 {
     if (m_mesh.IsNull())
         return false;
@@ -118,6 +116,7 @@ bool GraphicsMeshDataSource::GetNodesByElement(const int ID, TColStd_Array1OfInt
         theNodeIDs(aLow)     = m_elemNodes->Value(ID, 1);
         theNodeIDs(aLow + 1) = m_elemNodes->Value(ID, 2);
         theNodeIDs(aLow + 2) = m_elemNodes->Value(ID, 3);
+        theNbNodes = 3;
         return true;
     }
 

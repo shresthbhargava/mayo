@@ -105,7 +105,7 @@ void GraphicsMeshObjectDriver::applyDisplayMode(GraphicsObjectPtr object, Enumer
 {
     this->throwIf_differentDriver(object);
     this->throwIf_invalidDisplayMode(mode);
-    GraphicsUtils::AisObject_contextPtr(object)->SetDisplayMode(object, mode, false);
+    object->InteractiveContext()->SetDisplayMode(object, mode, false);
 }
 
 Enumeration::Value GraphicsMeshObjectDriver::currentDisplayMode(const GraphicsObjectPtr& object) const
@@ -116,7 +116,7 @@ Enumeration::Value GraphicsMeshObjectDriver::currentDisplayMode(const GraphicsOb
 
 class GraphicsMeshObjectDriver::ObjectProperties : public PropertyGroup {
 public:
-    ObjectProperties(gsl::span<const GraphicsObjectPtr> spanObject)
+    explicit ObjectProperties(gsl::span<const GraphicsObjectPtr> spanObject)
     {
         NCollection_Vec3<float> sumColor = {};
         NCollection_Vec3<float> sumEdgeColor = {};
@@ -152,8 +152,11 @@ public:
         // Init properties
         Mayo_PropertyChangedBlocker(this);
 
-        m_propertyColor.setValue(Quantity_Color(sumColor / float(spanObject.size())));
-        m_propertyEdgeColor.setValue(Quantity_Color(sumEdgeColor / float(spanObject.size())));
+        if (!spanObject.empty()) {
+            m_propertyColor.setValue(Quantity_Color(sumColor / float(spanObject.size())));
+            m_propertyEdgeColor.setValue(Quantity_Color(sumEdgeColor / float(spanObject.size())));
+        }
+
         m_propertyShowEdges.setValue(fnCheckState(countShowEdges));
         m_propertyShowNodes.setValue(fnCheckState(countShowNodes));
     }

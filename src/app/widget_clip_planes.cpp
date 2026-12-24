@@ -6,18 +6,21 @@
 #include "widget_clip_planes.h"
 
 #include "../base/bnd_utils.h"
+#include "../base/geom_utils.h"
 #include "../base/math_utils.h"
 #include "../base/settings.h"
 #include "../base/tkernel_utils.h"
 #include "../graphics/graphics_texture2d.h"
 #include "../graphics/graphics_utils.h"
 #include "app_module.h"
+#include "app_module_properties.h"
+#include "qtgui_utils.h"
 #include "ui_widget_clip_planes.h"
 
 #include <QtCore/QFile>
 #include <Bnd_Box.hxx>
 #include <Graphic3d_ClipPlane.hxx>
-#include <Image_AlienPixMap.hxx>
+#include <Image_PixMap.hxx>
 #include <V3d_View.hxx>
 #include <cmath>
 
@@ -150,8 +153,8 @@ void WidgetClipPlanes::connectUi(ClipPlaneData* data)
     });
 
     QObject::connect(posSlider, &QSlider::valueChanged, this, [=](int pct) {
-        const double pos = ui.sliderValueToSpinValue(pct);
         [[maybe_unused]] QSignalBlocker sigBlock(posSpin);
+        const double pos = ui.sliderValueToSpinValue(pct);
         posSpin->setValue(pos);
         GraphicsUtils::Gfx3dClipPlane_setPosition(gfx, pos);
         m_view.redraw();
@@ -168,12 +171,12 @@ void WidgetClipPlanes::connectUi(ClipPlaneData* data)
     QDoubleSpinBox* customXDirSpin = ui.customXDirSpin();
     QDoubleSpinBox* customYDirSpin = ui.customYDirSpin();
     QDoubleSpinBox* customZDirSpin = ui.customZDirSpin();
-    auto fnConnectDirSpin = [=](QDoubleSpinBox* dirSpin) {
+    auto fnConnectDirSpin = [=](const QDoubleSpinBox* dirSpin) {
         QObject::connect(dirSpin, signalSpinValueChanged, this, [=]{
             const gp_Vec vecNormal(
                 customXDirSpin->value(), customYDirSpin->value(), customZDirSpin->value()
             );
-            if (vecNormal.Magnitude() > Precision::Confusion()) {
+            if (!GeomUtils::isNull(vecNormal)) {
                 const gp_Dir normal(vecNormal);
                 const auto bbc = BndBoxCoords::get(m_bndBox);
                 this->setPlaneRange(data, MathUtils::planeRange(bbc, normal));
@@ -215,8 +218,7 @@ void WidgetClipPlanes::setPlaneRange(ClipPlaneData* data, const Range& range)
     const double gap = (rmax - rmin) * 0.01;
     const double mid = rmin + (rmax - rmin) / 2.;
     const bool isCurrPlanePosValid = rmin <= currPlanePos && currPlanePos <= rmax;
-    const bool isEmptyPosSpinRange =
-        std::abs(posSpin->maximum() - posSpin->minimum()) < Precision::Confusion();
+    const bool isEmptyPosSpinRange = MathUtils::fuzzyEqual(posSpin->minimum(), posSpin->maximum());
     const bool useMidValue = isEmptyPosSpinRange || !isCurrPlanePosValid;
     const double newPlanePos = useMidValue ? mid : currPlanePos;
     posSpin->setRange(rmin - gap, rmax + gap);
@@ -233,22 +235,19 @@ void WidgetClipPlanes::createPlaneCappingTexture()
     if (!m_textureCapping.IsNull())
         return;
 
-#if OCC_VERSION_HEX >= OCC_VERSION_CHECK(7, 4, 0)
-    QFile file(":/images/graphics/opencascade_hatch_1.png");
-    if (file.open(QIODevice::ReadOnly)) {
-        const QByteArray fileContents = file.readAll();
-        const QByteArray filenameUtf8 = file.fileName().toUtf8();
-        auto fileContentsData = reinterpret_cast<const Standard_Byte*>(fileContents.constData());
-        auto imageCapping = makeOccHandle<Image_AlienPixMap>();
-        imageCapping->Load(fileContentsData, fileContents.size(), filenameUtf8.constData());
-        m_textureCapping = new GraphicsTexture2D(imageCapping);
-        m_textureCapping->EnableModulate();
-        m_textureCapping->EnableRepeat();
-        m_textureCapping->GetParams()->SetScale(Graphic3d_Vec2(0.05f, -0.05f));
-    }
-#else
-    // TODO Copy the image resource to a temporary file and call Image_AlienPixMap::Load(tempFilePath)
-#endif
+    QImage imageQt;
+    if (!imageQt.load(":/images/graphics/opencascade_hatch_1.png", "PNG"))
+        return;
+
+    auto imageOcc = makeOccHandle<Image_PixMap>();
+    if (!QtGuiUtils::toOccPixmap(imageQt, *imageOcc.get()))
+        return;
+
+    imageOcc->SetTopDown(false);
+    m_textureCapping = new GraphicsTexture2D(imageOcc);
+    m_textureCapping->EnableModulate();
+    m_textureCapping->EnableRepeat();
+    m_textureCapping->GetParams()->SetScale(NCollection_Vec2<float>(0.05f, -0.05f));
 }
 
 WidgetClipPlanes::UiClipPlane::UiClipPlane(QCheckBox* checkOn, QWidget* widgetControl)

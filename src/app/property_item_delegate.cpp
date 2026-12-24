@@ -5,6 +5,7 @@
 
 #include "property_item_delegate.h"
 #include "../base/property_builtins.h"
+#include "../base/property_enumeration.h"
 #include "../base/unit_system.h"
 #include "../qtcommon/filepath_conv.h"
 #include "../qtcommon/qstring_conv.h"
@@ -27,9 +28,7 @@ namespace {
 
 class PanelEditor : public QWidget {
 public:
-    PanelEditor(QWidget* parent = nullptr)
-        : QWidget(parent)
-    {}
+    using QWidget::QWidget; // Inherit QWidget constructors
 
     static QWidget* create(QWidget* parentWidget)
     {
@@ -56,12 +55,12 @@ protected:
     }
 };
 
-static QStringUtils::TextOptions appDefaultTextOptions()
+QStringUtils::TextOptions appDefaultTextOptions()
 {
     return AppModule::get()->defaultTextOptions();
 }
 
-static QString toStringDHMS(QuantityTime time)
+QString toStringDHMS(QuantityTime time)
 {
     const double duration_s = UnitSystem::seconds(time);
     const double days = duration_s / 86400.;
@@ -88,54 +87,54 @@ static QString toStringDHMS(QuantityTime time)
     return text.trimmed();
 }
 
-static QString propertyValueText(const PropertyBool* prop) {
+QString propertyValueText(const PropertyBool* prop) {
     return QStringUtils::yesNoText(*prop);
 }
 
-static QString propertyValueText(const PropertyInt* prop) {
+QString propertyValueText(const PropertyInt* prop) {
     return AppModule::get()->qtLocale().toString(prop->value());
 }
 
-static QString propertyValueText(const PropertyDouble* prop) {
+QString propertyValueText(const PropertyDouble* prop) {
     return QStringUtils::text(prop->value(), appDefaultTextOptions());
 }
 
-static QString propertyValueText(const PropertyCheckState* prop) {
+QString propertyValueText(const PropertyCheckState* prop) {
     return QStringUtils::yesNoText(*prop);
 }
 
-static QString propertyValueText(const PropertyString* prop) {
+QString propertyValueText(const PropertyString* prop) {
     return to_QString(prop->value());
 }
 
-static QString propertyValueText(const PropertyFilePath* prop) {
+QString propertyValueText(const PropertyFilePath* prop) {
     const FilePath filepath = filepathCanonical(prop->value());
     return QDir::toNativeSeparators(filepathTo<QString>(filepath));
 }
 
-static QString propertyValueText(const PropertyOccColor* prop) {
+QString propertyValueText(const PropertyOccColor* prop) {
     return QStringUtils::text(prop->value());
 }
 
-static QString propertyValueText(const PropertyOccPnt* prop) {
+QString propertyValueText(const PropertyOccPnt* prop) {
     return QStringUtils::text(prop->value(), appDefaultTextOptions());
 }
 
-static QString propertyValueText(const PropertyOccTrsf* prop) {
+QString propertyValueText(const PropertyOccTrsf* prop) {
     return QStringUtils::text(prop->value(), appDefaultTextOptions());
 }
 
-static QString propertyValueText(const PropertyEnumeration* prop)
+QString propertyValueText(const PropertyEnumeration* prop)
 {
     for (const Enumeration::Item& enumItem : prop->enumeration().items()) {
         if (enumItem.value == prop->value())
             return to_QString(enumItem.name.tr());
     }
 
-    return QString();
+    return {};
 }
 
-static QString propertyValueText(const BasePropertyQuantity* prop)
+QString propertyValueText(const BasePropertyQuantity* prop)
 {
     if (prop->quantityUnit() == Unit::Time) {
         auto propTime = static_cast<const PropertyTime*>(prop);
@@ -143,18 +142,18 @@ static QString propertyValueText(const BasePropertyQuantity* prop)
     }
 
     const UnitSystem::TranslateResult trRes = IPropertyEditorFactory::unitTranslate(prop);
-    return PropertyItemDelegate::tr("%1%2")
+    return PropertyItemDelegate::tr("%1 %2")
             .arg(QStringUtils::text(trRes.value, appDefaultTextOptions()))
             .arg(trRes.strUnit);
 }
 
-static QString propertyValueText(
+QString propertyValueText(
         const BasePropertyQuantity* prop,
         const PropertyItemDelegate::UnitTranslation& unitTr
     )
 {
     const double trValue = prop->quantityValue() * unitTr.factor;
-    return PropertyItemDelegate::tr("%1%2")
+    return PropertyItemDelegate::tr("%1 %2")
             .arg(QStringUtils::text(trValue, appDefaultTextOptions()))
             .arg(unitTr.strUnit);
 }
@@ -163,7 +162,7 @@ static QString propertyValueText(
 
 PropertyItemDelegate::PropertyItemDelegate(QObject* parent)
     : QStyledItemDelegate(parent),
-      m_editorFactory(new DefaultPropertyEditorFactory)
+    m_editorFactory(std::make_unique<DefaultPropertyEditorFactory>())
 {}
 
 void PropertyItemDelegate::setPropertyEditorFactory(std::unique_ptr<IPropertyEditorFactory> editorFactory)
@@ -178,7 +177,7 @@ bool PropertyItemDelegate::overridePropertyUnitTranslation(
     if (!prop || prop->quantityUnit() != unitTr.unit)
         return false;
 
-    m_mapPropUnitTr.emplace(prop, unitTr);
+    m_mapPropUnitTr.try_emplace(prop, unitTr);
     return true;
 }
 

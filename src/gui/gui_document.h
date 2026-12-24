@@ -26,6 +26,7 @@ class GuiApplication;
 class V3dViewCameraAnimation;
 
 // Provides the link between Base::Document and graphical representations(called "graphics objects")
+// TODO Rename to GraphicsDocument
 class GuiDocument {
 public:
     // Applicable flags for function graphicsBoundingBox()
@@ -125,7 +126,7 @@ public:
     enum class ViewTrihedronMode {
         None,
         V3dViewZBuffer,
-        AisViewCube // Requires OpenCascade >= v7.4.0
+        AisViewCube
     };
     ViewTrihedronMode viewTrihedronMode() const { return m_viewTrihedronMode; }
     void setViewTrihedronMode(ViewTrihedronMode mode);
@@ -159,12 +160,13 @@ private:
     void onDocumentEntityAboutToBeDestroyed(TreeNodeId entityTreeNodeId);
     void onGraphicsSelectionChanged();
 
+    // Maps an entity tree and its leaf nodes to graphics objects
     void mapEntity(TreeNodeId entityTreeNodeId);
     void unmapEntity(TreeNodeId entityTreeNodeId);
 
     struct GraphicsEntity {
         struct Object {
-            Object(const GraphicsObjectPtr& p) : ptr(p) {}
+            explicit Object(const GraphicsObjectPtr& p) : ptr(p) {}
             GraphicsObjectPtr ptr;
             gp_Trsf trsfOriginal;
             Bnd_Box bndBox;
@@ -176,6 +178,9 @@ private:
         std::unordered_map<GraphicsObjectPtr, TreeNodeId> mapGfxObjectTreeNode;
         Bnd_Box bndBox;
     };
+
+    // Maps a leaf node to a graphics object, creating an instance when needed
+    void mapLeafTreeNode(TreeNodeId leafNodeId, GraphicsObjectPtr gfxProduct, GraphicsEntity* gfxEntity);
 
     const GraphicsEntity* findGraphicsEntity(TreeNodeId entityTreeNodeId) const;
 
@@ -203,6 +208,8 @@ private:
     std::unordered_map<TreeNodeId, CheckState> m_mapTreeNodeCheckState;
 
     double m_explodingFactor = 0.;
+
+    ScopedSignalConnections<> m_conns;
 };
 
 } // namespace Mayo

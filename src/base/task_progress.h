@@ -28,18 +28,17 @@ public:
     TaskManager* taskManager() const { return m_taskMgr; }
 
     // Value in [0,100]
-    int value() const { return m_value; }
-    void setValue(int pct);
+    double value() const { return m_value; }
     void setValue(double pct);
 
     const std::string& step() const { return m_step; }
     void setStep(std::string_view title);
 
-    bool isRoot() const { return m_parent != nullptr; }
+    bool isRoot() const { return !m_parent; }
     const TaskProgress* parent() const { return m_parent; }
     TaskProgress* parent() { return m_parent; }
 
-    bool isAbortRequested() const { return m_isAbortRequested; }
+    bool isAbortRequested() const;
     static bool isAbortRequested(const TaskProgress* progress);
 
     // Disable copy
@@ -55,13 +54,13 @@ private:
 
     friend class TaskManager;
 
-    TaskProgress* m_parent = nullptr;
-    TaskManager* m_taskMgr = nullptr;
-    TaskId m_taskId = TaskId_null;
-    double m_portionSize = -1;
-    std::atomic<int> m_value = 0;
+    TaskProgress* m_parent{nullptr};
+    TaskManager* m_taskMgr{nullptr};
+    TaskId m_taskId{TaskId_null};
+    double m_portionSize{-1.};
+    std::atomic<double> m_value{0.};
     std::string m_step;
-    bool m_isAbortRequested = false;
+    std::atomic<bool> m_isAbortRequested{false};
 };
 
 } // namespace Mayo

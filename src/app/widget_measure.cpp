@@ -397,7 +397,7 @@ void WidgetMeasure::onDocumentEntityAdded(TreeNodeId entityNodeId)
 void WidgetMeasure::updateMessagePanel()
 {
     // Clear message panel
-    while (m_ui->layout_Message->count() > 0) {
+    while (!m_ui->layout_Message->isEmpty()) {
         QLayoutItem* item = m_ui->layout_Message->takeAt(m_ui->layout_Message->count() - 1);
         delete item->widget();
         delete item;
@@ -425,12 +425,9 @@ void WidgetMeasure::updateMessagePanel()
         labelMessage->setText(msg);
     }
     else {
-        // The font to be used for measure results
-        const QFont fontResult = QFontDatabase::systemFont(QFontDatabase::FixedFont);
         // Helper function to add the text of an IMeasureDisplay object in the message panel
         auto fnAddMeasureText = [=](const IMeasureDisplayPtr& measure) {
             auto label = new QLabel(to_QString(measure->text()), m_ui->widget_Message);
-            label->setFont(fontResult);
             m_ui->layout_Message->addWidget(label);
         };
 

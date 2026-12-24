@@ -20,10 +20,9 @@
 #include "qtwidgets_utils.h"
 #include "ui_dialog_inspect_xde.h"
 
-#include <Image_AlienPixMap.hxx>
+#include <Image_Texture.hxx>
 #include <TDF_AttributeIterator.hxx>
 #include <TDF_ChildIterator.hxx>
-#include <TDF_LabelSequence.hxx>
 #include <TDataStd_Name.hxx>
 #include <TDataStd_TreeNode.hxx>
 #include <TDataStd_UAttribute.hxx>
@@ -45,10 +44,6 @@
 #include <XCAFDoc_MaterialTool.hxx>
 #include <XCAFDoc_ShapeTool.hxx>
 #include <XCAFDoc_Volume.hxx>
-
-#if OCC_VERSION_HEX >= OCC_VERSION_CHECK(7, 4, 0)
-#  include <Image_Texture.hxx>
-#endif
 
 #if OCC_VERSION_HEX >= OCC_VERSION_CHECK(7, 5, 0)
 #  include <XCAFDoc_VisMaterial.hxx>
@@ -183,7 +178,8 @@ static QTreeWidgetItem* createPropertyTreeItem(const QString& text, int value)
 }
 
 static QTreeWidgetItem* createPropertyTreeItem(
-        const QString& text, double value, const QStringUtils::TextOptions& options = appDefaultTextOptions())
+        const QString& text, double value, const QStringUtils::TextOptions& options = appDefaultTextOptions()
+    )
 {
     auto itemProperty = createPropertyTreeItem(text);
     itemProperty->setText(1, QStringUtils::text(value, options));
@@ -197,7 +193,9 @@ static QTreeWidgetItem* createPropertyTreeItem(const QString& text, const QStrin
     return itemProperty;
 }
 
-static QTreeWidgetItem* createPropertyTreeItem(const QString& text, const OccHandle<TCollection_HAsciiString>& value)
+static QTreeWidgetItem* createPropertyTreeItem(
+        const QString& text, const OccHandle<TCollection_HAsciiString>& value
+    )
 {
     return createPropertyTreeItem(text, to_QString(value));
 }
@@ -264,7 +262,8 @@ static QTreeWidgetItem* createPropertyTreeItem(const QString& text, const TopoDS
 }
 
 static void loadLabelMaterialProperties(
-        const TDF_Label& label, const OccHandle<XCAFDoc_MaterialTool>& materialTool, QTreeWidgetItem* treeItem)
+        const TDF_Label& label, const OccHandle<XCAFDoc_MaterialTool>& materialTool, QTreeWidgetItem* treeItem
+    )
 {
     QList<QTreeWidgetItem*> listItemProp;
     auto fnAddItem = [&](QTreeWidgetItem* item) { listItemProp.push_back(item); };
@@ -294,21 +293,11 @@ static void loadLabelMaterialProperties(
     treeItem->addChildren(listItemProp);
 }
 
-#if OCC_VERSION_HEX >= OCC_VERSION_CHECK(7, 4, 0)
-
 // Load pixmap from file
 static QPixmap loadPixmap(const FilePath& filePath)
 {
     QPixmap pixmap;
-    bool okLoad = pixmap.load(filepathTo<QString>(filePath));
-    if (!okLoad || pixmap.isNull()) {
-        // QPixmap::load() failed, try with OpenCascade Image_AlienPixMap::Load()
-        Image_AlienPixMap occPixmap;
-        okLoad = occPixmap.Load(filepathTo<TCollection_AsciiString>(filePath));
-        if (okLoad)
-            pixmap = QtGuiUtils::toQPixmap(occPixmap);
-    }
-
+    pixmap.load(filepathTo<QString>(filePath));
     return pixmap;
 }
 
@@ -316,19 +305,7 @@ static QPixmap loadPixmap(const FilePath& filePath)
 static QPixmap loadPixmap(const QByteArray& fileData)
 {
     QPixmap pixmap;
-    bool okLoad = pixmap.loadFromData(fileData);
-    if (!okLoad || pixmap.isNull()) {
-        // QPixmap::loadFromData() failed, try with OpenCascade Image_AlienPixMap::Load()
-        Image_AlienPixMap occPixmap;
-        okLoad = occPixmap.Load(
-            reinterpret_cast<const Standard_Byte*>(fileData.constData()),
-            fileData.size(),
-            TCollection_AsciiString{}
-        );
-        if (okLoad)
-            pixmap = QtGuiUtils::toQPixmap(occPixmap);
-    }
-
+    pixmap.loadFromData(fileData);
     return pixmap;
 }
 
@@ -341,13 +318,13 @@ public:
     void setImage(int col, const FilePath& filePath)
     {
         const ItemData item{filePath, {}, {}};
-        m_mapColumnItemData.insert({ col, item });
+        m_mapColumnItemData.try_emplace(col, item);
     }
 
     void setImage(int col, const QByteArray& data)
     {
         const ItemData item{{}, data, {}};
-        m_mapColumnItemData.insert({ col, item });
+        m_mapColumnItemData.try_emplace(col, item);
     }
 
     QVariant data(int column, int role) const override
@@ -436,7 +413,6 @@ static QTreeWidgetItem* createPropertyTreeItem(const QString& text, const OccHan
 
     return item;
 }
-#endif
 
 #if OCC_VERSION_HEX >= OCC_VERSION_CHECK(7, 5, 0)
 static void loadLabelVisMaterialProperties(
@@ -515,7 +491,7 @@ static void loadLabelVisMaterialProperties(
 
     treeItem->addChildren(listItemProp);
 }
-#endif
+#endif // OCC_VERSION >= 7.5.0
 
 static void loadLabelColorProperties(
         const TDF_Label& label,
@@ -570,9 +546,9 @@ static void loadLabelShapeProperties(
     fnAddItem(createPropertyTreeItem("IsExternRef", XCAFDoc_ShapeTool::IsExternRef(label)));
     fnAddItem(createPropertyTreeItem("IsReference", XCAFDoc_ShapeTool::IsReference(label)));
 
-    TDF_LabelSequence seqLabelUser;
+    NCollection_Sequence<TDF_Label> seqLabelUser;
     XCAFDoc_ShapeTool::GetUsers(label, seqLabelUser);
-    fnAddItem(createPropertyTreeItem("UserCount", seqLabelUser.Size()));
+    fnAddItem(createPropertyTreeItem("UserCount", static_cast<int>(seqLabelUser.Size())));
 
     if (XCAFDoc_ShapeTool::IsReference(label)) {
         TDF_Label labelRef;
@@ -622,7 +598,7 @@ static void loadLabelDimensionProperties(const TDF_Label& label, QTreeWidgetItem
 
     fnAddItem(createPropertyTreeItem("IsDimWithClassOfTolerance", dimObject->IsDimWithClassOfTolerance()));
     if (dimObject->IsDimWithClassOfTolerance()) {
-        Standard_Boolean hole;
+        bool hole;
         XCAFDimTolObjects_DimensionFormVariance formVariance;
         XCAFDimTolObjects_DimensionGrade grade;
         if (dimObject->GetClassOfTolerance(hole, formVariance, grade)) {

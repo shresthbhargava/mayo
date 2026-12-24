@@ -14,11 +14,14 @@ namespace Mayo {
 class WidgetMainHome : public IWidgetMainPage {
     Q_OBJECT
 public:
-    WidgetMainHome(QWidget* parent = nullptr);
+    explicit WidgetMainHome(QWidget* parent = nullptr);
     ~WidgetMainHome();
 
     void initialize(const CommandContainer* cmdContainer) override;
     void updatePageControlsActivation() override;
+
+    void restoreUiState(const AppUiState&) override;
+    void saveUiState(AppUiState&) override;
 
 private:
     class Ui_WidgetMainHome* m_ui = nullptr;

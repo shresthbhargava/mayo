@@ -7,13 +7,9 @@
 
 #include "../base/unit_system.h"
 
-namespace Mayo {
+#include <gsl/assert>
 
-V3dViewCameraAnimation::V3dViewCameraAnimation()
-    : m_cameraStart(new Graphic3d_Camera),
-      m_cameraEnd(new Graphic3d_Camera)
-{
-}
+namespace Mayo {
 
 void V3dViewCameraAnimation::setBackend(std::unique_ptr<IAnimationBackend> anim)
 {
@@ -34,6 +30,8 @@ void V3dViewCameraAnimation::setView(const OccHandle<V3d_View>& view)
 
 void V3dViewCameraAnimation::setDuration(QuantityTime t)
 {
+    Expects(t > (0 * Quantity_Second));
+
     m_duration = t;
     if (m_backend)
         m_backend->setDuration(t);
@@ -94,7 +92,7 @@ void V3dViewCameraAnimation::updateCurrentTime(QuantityTime currTime)
 
     const double t = m_backend ? m_backend->valueForProgress(currTime / m_duration) : 0.;
     const bool prevImmediateUpdate = m_view->SetImmediateUpdate(false);
-    const Graphic3d_CameraLerp cameraLerp(m_cameraStart, m_cameraEnd);
+    const NCollection_Lerp<OccHandle<Graphic3d_Camera>> cameraLerp(m_cameraStart, m_cameraEnd);
     OccHandle<Graphic3d_Camera> camera = m_view->Camera();
     cameraLerp.Interpolate(t, camera);
     m_view->SetCamera(camera);

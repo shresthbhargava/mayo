@@ -8,8 +8,10 @@
 #include "../base/settings.h"
 #include "../qtcommon/filepath_conv.h"
 #include "app_module.h"
+#include "app_module_properties.h"
 #include "qstring_utils.h"
 #include "qtgui_utils.h"
+#include "recent_files.h"
 #include "theme.h"
 
 #include <QtCore/QtDebug>
@@ -33,7 +35,7 @@ struct HomeFileItem : public ListHelper::ModelItem {
 
 class HomeFilesModel : public ListHelper::Model {
 public:
-    HomeFilesModel(QObject* parent)
+    explicit HomeFilesModel(QObject* parent)
         : ListHelper::Model(parent)
     {
         auto storage = std::make_unique<ListHelper::DefaultModelStorage<HomeFileItem>>();
@@ -83,7 +85,7 @@ public:
             pixmap = fnPixmap(mayoTheme()->icon(Theme::Icon::OpenFiles), 128, 96);
         }
         else {
-            const RecentFile* recentFile = AppModule::get()->findRecentFile(filepathFrom(url));
+            auto recentFile = AppModule::get()->properties()->recentFiles.find(filepathFrom(url));
             if (recentFile)
                 pixmap = QtGuiUtils::toQPixmap(recentFile->thumbnail.imageData);
 
@@ -125,7 +127,7 @@ private:
                 return WidgetHomeFiles::tr("today %1").arg(strTime);
             }
             else if (diffDays == 1) {
-                return WidgetHomeFiles::tr("yersterday %1").arg(strTime);
+                return WidgetHomeFiles::tr("yesterday %1").arg(strTime);
             }
             else if (date.year() == currentDate.year() && date.weekNumber() == currentDate.weekNumber()) {
                 const QString strDayName = date.toString("dddd");
@@ -151,7 +153,8 @@ private:
                         "Size: %2\n\n"
                         "Created: %3\n"
                         "Modified: %4\n"
-                        "Read: %5\n")
+                        "Read: %5\n"
+                    )
                     .arg(QDir::toNativeSeparators(fi.absolutePath()))
                     .arg(QStringUtils::bytesText(fi.size(), appModule->qtLocale()))
                     .arg(fnToString(fi.birthTime()))
@@ -177,7 +180,7 @@ private:
 
 class HomeFilesDelegate : public ListHelper::ItemDelegate {
 public:
-    HomeFilesDelegate(WidgetHomeFiles* widget)
+    explicit HomeFilesDelegate(WidgetHomeFiles* widget)
         : ListHelper::ItemDelegate(widget),
           m_widget(widget)
     {}
@@ -220,7 +223,7 @@ WidgetHomeFiles::WidgetHomeFiles(QWidget* parent)
 
     m_gridDelegate = new HomeFilesDelegate(this);
     m_gridDelegate->setItemSize(m_gridView->itemSize());
-    m_gridDelegate->setItemPixmapSize(appModule->recentFileThumbnailSize());
+    m_gridDelegate->setItemPixmapSize(appModule->properties()->recentFiles.thumbnailSize());
     m_gridView->setItemDelegate(m_gridDelegate);
 
     appModule->settings()->signalChanged.connectSlot([=](const Property* setting) {

@@ -6,7 +6,7 @@
 cmake_minimum_required(VERSION 3.16)
 
 set(Mayo_VersionMajor 0)
-set(Mayo_VersionMinor 10)
+set(Mayo_VersionMinor 11)
 set(Mayo_VersionPatch 0)
 set(Mayo_Version ${Mayo_VersionMajor}.${Mayo_VersionMinor}.${Mayo_VersionPatch})
 
@@ -17,8 +17,10 @@ project(
     LANGUAGES CXX
 )
 
-set(Mayo_Copyright "Copyright (c) 2016, Fougue SAS")
-mark_as_advanced(FORCE Mayo_Copyright)
+set(Mayo_CompanyName "Fougue SAS")
+set(Mayo_Copyright "Copyright (c) 2016, ${Mayo_CompanyName}")
+set(MayoApp_Description  ${PROJECT_DESCRIPTION})
+set(MayoConv_Description "MayoConv - Opensource 3D CAD converter(CLI)")
 
 set(CMAKE_EXECUTE_PROCESS_COMMAND_ECHO STDOUT)
 
@@ -71,7 +73,6 @@ if(WIN32)
         set(Mayo_PostBuildCopyRuntimeDLLs_DefaultValue ON)
     endif()
 
-    message(STATUS "Mayo_PostBuildCopyRuntimeDLLs_DefaultValue=${Mayo_PostBuildCopyRuntimeDLLs_DefaultValue}")
     option(
         Mayo_PostBuildCopyRuntimeDLLs
         "\
@@ -91,8 +92,25 @@ if(MSVC)
     message(STATUS "Mayo_EnablePch=${Mayo_EnablePch}")
 endif()
 
-# TODO
-# option(Mayo_BuildPluginGmio "Build plugin to import/export mesh files supported by gmio" OFF)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    option(Mayo_EnableCoverage "Enable code coverage instrumentation" OFF)
+    message(STATUS "Mayo_EnableCoverage=${Mayo_EnableCoverage}")
+endif()
+
+if(Mayo_BuildTests)
+    set(Mayo_TestOutputFilenameTemplate ""
+        CACHE STRING "\
+Template for tests output filename. If specified then test output is redirected to a file\n\
+Use specific <test> placeholder to expand the name of test executable. For example :\n\
+    <test>-results.xml -> test-base-results.xml, test-io-results.xml, ...\
+"
+    )
+    set(Mayo_TestOutputFormat "txt" CACHE STRING "Test output format")
+    set_property(CACHE Mayo_TestOutputFormat PROPERTY STRINGS txt xml csv junitxml tap)
+else()
+    unset(Mayo_TestOutputFilenameTemplate CACHE)
+    unset(Mayo_TestOutputFormat CACHE)
+endif()
 
 ##########
 # Qt
@@ -112,15 +130,11 @@ if(QT_FOUND)
     endif()
 
     if(Mayo_BuildApp)
-        find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Gui Widgets Test)
+        find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Gui Widgets Svg)
         if(WIN32 AND QT_VERSION_MAJOR EQUAL 5)
             find_package(Qt5 REQUIRED COMPONENTS WinExtras)
         elseif(QT_VERSION_MAJOR EQUAL 6)
             find_package(Qt6 REQUIRED COMPONENTS OpenGLWidgets)
-        endif()
-
-        if(Mayo_PostBuildCopyRuntimeDLLs)
-            find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Svg)
         endif()
     endif()
 endif()
@@ -182,6 +196,10 @@ if(Mayo_TargetArchBitSize STREQUAL "32")
     endif()
 endif()
 
+if(Mayo_EnableCoverage AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    list(APPEND Mayo_CompileOptions --coverage -fprofile-abs-path)
+endif()
+
 ##########
 # Linker config
 ##########
@@ -199,6 +217,10 @@ elseif(APPLE)
     list(APPEND MayoCore_LinkLibraries iconv)
 elseif(HAIKU)
     list(APPEND MayoCore_LinkLibraries iconv)
+endif()
+
+if(Mayo_EnableCoverage AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    add_link_options(--coverage)
 endif()
 
 ##########
@@ -253,7 +275,6 @@ file(
     ${PROJECT_SOURCE_DIR}/src/io_ply/*.h
 )
 
-
 ##########
 # OpenCascade
 ##########
@@ -264,6 +285,10 @@ if(WIN32)
     include(${PROJECT_SOURCE_DIR}/cmake/OpenCascadeWin.cmake)
     if (OpenCASCADE_FOUND)
         # Add OpenCASCADE include directory
+        if(OpenCASCADE_VERSION VERSION_LESS 7.5.0)
+            list(APPEND Mayo_IncludeDirectories ${PROJECT_SOURCE_DIR}/src/3rdparty/occt/patch_pre7.5)
+        endif()
+
         list(APPEND Mayo_IncludeDirectories ${OpenCASCADE_INCLUDE_DIR})
 
         # Add OpenCASCADE library directories
@@ -298,6 +323,9 @@ endif()
 
 if(OpenCASCADE_FOUND)
     message(STATUS "OpenCascade version ${OpenCASCADE_VERSION}")
+    if(OpenCASCADE_VERSION VERSION_LESS 7.4.0)
+        message(FATAL_ERROR "OpenCascade >= 7.4.0 is required")
+    endif()
 
     # std::iterator class template(used as a base class to provide typedefs) is deprecated in C++17
     # OpenCascade < 7.7.0 uses std::iterator for NCollection_StlIterator and this is causing many
@@ -345,20 +373,9 @@ if(OpenCASCADE_FOUND)
     endif()
 
     # OBJ/glTF support
-    if(OpenCASCADE_VERSION VERSION_GREATER_EQUAL 7.4.0)
-        list(APPEND MayoIO_LinkLibraries TKRWMesh)
-        if(OpenCASCADE_VERSION VERSION_GREATER_EQUAL 7.8.0)
-            list(APPEND MayoIO_LinkLibraries TKDEOBJ TKDEGLTF)
-        endif()
-    else()
-        list(
-            REMOVE_ITEM MayoIO_SourceFiles
-            ${PROJECT_SOURCE_DIR}/src/io_occ/io_occ_base_mesh.cpp
-            ${PROJECT_SOURCE_DIR}/src/io_occ/io_occ_gltf_reader.cpp
-            ${PROJECT_SOURCE_DIR}/src/io_occ/io_occ_obj_reader.cpp
-        )
-        message(STATUS "glTF reader disabled because OpenCascade < v7.4")
-        message(STATUS "OBJ reader disabled because OpenCascade < v7.4")
+    list(APPEND MayoIO_LinkLibraries TKRWMesh)
+    if(OpenCASCADE_VERSION VERSION_GREATER_EQUAL 7.8.0)
+        list(APPEND MayoIO_LinkLibraries TKDEOBJ TKDEGLTF)
     endif()
 
     if(OpenCASCADE_VERSION VERSION_LESS 7.5.0)
@@ -369,6 +386,9 @@ if(OpenCASCADE_FOUND)
     if(OpenCASCADE_VERSION VERSION_LESS 7.6.0)
         list(REMOVE_ITEM MayoIO_SourceFiles ${PROJECT_SOURCE_DIR}/src/io_occ/io_occ_obj_writer.cpp)
         message(STATUS "OBJ writer disabled because OpenCascade < v7.6")
+
+        list(REMOVE_ITEM MayoIO_SourceFiles ${PROJECT_SOURCE_DIR}/src/io_occ/io_occ_xcaf.cpp)
+        message(STATUS "XCAF reader disabled because OpenCascade < v7.6")
     endif()
 
     # VRML support
@@ -414,29 +434,15 @@ if(assimp_FOUND)
 endif()
 
 ##########
-# gmio
-##########
-
-# TODO Finalize
-if(gmio_FOUND)
-    message(STATUS "gmio version ${gmio_VERSION}")
-    set(MAYO_HAVE_GMIO 1)
-
-    file(GLOB MayoPluginGmio_HeaderFiles ${PROJECT_SOURCE_DIR}/src/io_gmio/*.h)
-    file(GLOB MayoPluginGmio_SourceFiles ${PROJECT_SOURCE_DIR}/src/io_gmio/*.cpp)
-    list(APPEND MayoIO_HeaderFiles ${MayoPluginGmio_HeaderFiles})
-    list(APPEND MayoIO_SourceFiles ${MayoPluginGmio_SourceFiles})
-
-    # Needs -L$$GMIO_ROOT/lib -lgmio_static -lzlibstatic
-    list(APPEND MayoIO_LinkLibraries ${GMIO_LIBRARIES})
-endif()
-
-##########
 # Configure files
 ##########
 
-configure_file(${PROJECT_SOURCE_DIR}/src/mayo_config.h.cmake  common/mayo_config.h  @ONLY)
-configure_file(${PROJECT_SOURCE_DIR}/src/mayo_version.h.cmake common/mayo_version.h @ONLY)
+configure_file(${PROJECT_SOURCE_DIR}/cmake/mayo_config.h.in  common/mayo_config.h  @ONLY)
+configure_file(${PROJECT_SOURCE_DIR}/cmake/mayo_version.h.in common/mayo_version.h @ONLY)
+if(WIN32)
+    configure_file(${PROJECT_SOURCE_DIR}/cmake/version_MayoApp.rc.in  version_MayoApp.rc  @ONLY)
+    configure_file(${PROJECT_SOURCE_DIR}/cmake/version_MayoConv.rc.in version_MayoConv.rc @ONLY)
+endif()
 
 ##########
 # Icons for Mayo exe targets
@@ -466,9 +472,13 @@ add_library(MayoCoreLib INTERFACE)
 target_link_libraries(MayoCoreLib INTERFACE MayoCore ${MayoCore_LinkLibraries})
 target_link_directories(MayoCoreLib INTERFACE ${MayoCore_LinkDirectories})
 target_include_directories(MayoCoreLib INTERFACE ${Mayo_IncludeDirectories})
+if(APPLE)
+    find_library(Mayo_OpenGLFramework OpenGL REQUIRED)
+    target_link_libraries(MayoCoreLib INTERFACE ${Mayo_OpenGLFramework})
+endif()
 
 if(Mayo_EnablePch)
-    target_precompile_headers(MayoCore PRIVATE "${PROJECT_SOURCE_DIR}/cmake/MayoCore_pch.h")
+    target_precompile_headers(MayoCore PRIVATE "${PROJECT_SOURCE_DIR}/cmake/pch_MayoCore.h")
 endif()
 
 ##########
@@ -486,8 +496,25 @@ add_library(MayoIOLib INTERFACE)
 target_link_libraries(MayoIOLib INTERFACE MayoIO MayoCoreLib ${MayoIO_LinkLibraries})
 
 if(Mayo_EnablePch)
-    target_precompile_headers(MayoIO PRIVATE "${PROJECT_SOURCE_DIR}/cmake/MayoCore_pch.h")
+    target_precompile_headers(MayoIO PRIVATE "${PROJECT_SOURCE_DIR}/cmake/pch_MayoCore.h")
 endif()
+
+##########
+# Target: MayoScripting
+##########
+
+file(GLOB MayoScripting_HeaderFiles ${PROJECT_SOURCE_DIR}/src/scripting/*.h)
+file(GLOB MayoScripting_SourceFiles ${PROJECT_SOURCE_DIR}/src/scripting/*.cpp)
+
+add_library(MayoScripting STATIC ${MayoScripting_HeaderFiles} ${MayoScripting_SourceFiles})
+
+target_include_directories(MayoScripting PRIVATE ${Mayo_IncludeDirectories})
+target_compile_definitions(MayoScripting PRIVATE ${Mayo_CompileDefinitions})
+target_compile_options(MayoScripting PRIVATE ${Mayo_CompileOptions})
+target_link_libraries(MayoScripting PRIVATE MayoCoreLib)
+
+add_library(MayoScriptingLib INTERFACE)
+target_link_libraries(MayoScriptingLib INTERFACE MayoScripting)
 
 ##########
 # Target: MayoApp
@@ -497,7 +524,7 @@ set(MayoApp_HeaderFiles)
 set(MayoApp_SourceFiles)
 set(MayoApp_LinkLibraries)
 
-# MayoApp headers
+# MayoApp headers + sources
 file(
     GLOB MayoApp_HeaderFiles
     ${PROJECT_SOURCE_DIR}/src/app/*.h
@@ -506,11 +533,6 @@ file(
     ${PROJECT_SOURCE_DIR}/src/qtcommon/*.h
 )
 
-if(WIN32 AND QT_VERSION_MAJOR EQUAL 5)
-    list(APPEND MayoApp_HeaderFiles ${PROJECT_SOURCE_DIR}/src/app/windows/win_taskbar_global_progress.h)
-endif()
-
-# MayoApp sources
 file(
     GLOB MayoApp_SourceFiles
     ${PROJECT_SOURCE_DIR}/src/app/*.cpp
@@ -519,8 +541,13 @@ file(
     ${PROJECT_SOURCE_DIR}/src/qtcommon/*.cpp
 )
 
-if(WIN32 AND QT_VERSION_MAJOR EQUAL 5)
-    list(APPEND MayoApp_SourceFiles ${PROJECT_SOURCE_DIR}/src/app/windows/win_taskbar_global_progress.cpp)
+if(NOT (WIN32 AND QT_VERSION_MAJOR EQUAL 5))
+    list(FILTER MayoApp_HeaderFiles EXCLUDE REGEX "win_taskbar.*\\.h$")
+    list(FILTER MayoApp_SourceFiles EXCLUDE REGEX "win_taskbar.*\\.cpp$")
+endif()
+
+if(WIN32)
+    list(APPEND MayoApp_SourceFiles ${CMAKE_BINARY_DIR}/version_MayoApp.rc)
 endif()
 
 # MayoApp UI files
@@ -566,7 +593,7 @@ if(Mayo_BuildApp)
     target_include_directories(mayo PRIVATE ${PROJECT_SOURCE_DIR}/src/app)
 
     if(Mayo_EnablePch)
-        target_precompile_headers(mayo PRIVATE "${PROJECT_SOURCE_DIR}/cmake/MayoApp_pch.h")
+        target_precompile_headers(mayo PRIVATE "${PROJECT_SOURCE_DIR}/cmake/pch_MayoApp.h")
     endif()
 
     set_target_properties(
@@ -582,44 +609,6 @@ if(Mayo_BuildApp)
             WIN32_EXECUTABLE TRUE
             AUTOMOC ON  AUTOUIC ON  AUTORCC ON
     )
-
-    if(Mayo_PostBuildCopyRuntimeDLLs)
-        # Copy required Qt plugins
-        set(QtPluginsDir "${QT_DIR}/../../../plugins")
-        file(GLOB QtPluginIconEnginesDLLs  "${QtPluginsDir}/iconengines/qsvgicon*.dll")
-        file(GLOB QtPluginImageFormatsDLLs "${QtPluginsDir}/imageformats/qsvg*.dll")
-        file(GLOB QtPluginPlatformsDLLs    "${QtPluginsDir}/platforms/qwindows*.dll")
-        set(QtPluginsDLLs ${QtPluginIconEnginesDLLs} ${QtPluginImageFormatsDLLs} ${QtPluginPlatformsDLLs})
-        foreach(QtPluginDLL ${QtPluginsDLLs})
-            cmake_path(GET QtPluginDLL PARENT_PATH QtPluginDLL_Path)
-            cmake_path(GET QtPluginDLL_Path FILENAME QtPluginDLL_PathName)
-            add_custom_command(
-                TARGET mayo POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:mayo>/plugins/${QtPluginDLL_PathName}"
-            )
-            add_custom_command(
-                TARGET mayo POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                        "${QtPluginDLL}" "$<TARGET_FILE_DIR:mayo>/plugins/${QtPluginDLL_PathName}"
-            )
-        endforeach()
-
-        # Copy OpenCascade 3rd-party DLLs
-        foreach(Occ3rdDLL ${OpenCASCADE_3RDPARTY_DLLS})
-            add_custom_command(
-                TARGET mayo POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different "${Occ3rdDLL}" $<TARGET_FILE_DIR:mayo>
-            )
-        endforeach()
-
-        # Copy runtime DLLs specified with library IMPORTED_LOCATION property
-        add_custom_command(
-            TARGET mayo POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    $<TARGET_RUNTIME_DLLS:mayo> $<TARGET_FILE_DIR:mayo>
-            COMMAND_EXPAND_LISTS
-        )
-    endif() # Mayo_PostBuildCopyRuntimeDLLs
 endif() # Mayo_BuildApp
 
 ##########
@@ -637,6 +626,7 @@ list(
     ${PROJECT_SOURCE_DIR}/src/app/app_module_properties.h
     ${PROJECT_SOURCE_DIR}/src/app/app_module.h
     ${PROJECT_SOURCE_DIR}/src/app/app_ui_state.h
+    ${PROJECT_SOURCE_DIR}/src/app/brep_meshing.h
     ${PROJECT_SOURCE_DIR}/src/app/library_info.h
     ${PROJECT_SOURCE_DIR}/src/app/recent_files.h
 )
@@ -652,8 +642,12 @@ list(
     ${PROJECT_SOURCE_DIR}/src/app/app_module_properties.cpp
     ${PROJECT_SOURCE_DIR}/src/app/app_module.cpp
     ${PROJECT_SOURCE_DIR}/src/app/app_ui_state.cpp
+    ${PROJECT_SOURCE_DIR}/src/app/brep_meshing.cpp
     ${PROJECT_SOURCE_DIR}/src/app/recent_files.cpp
 )
+if(WIN32)
+    list(APPEND MayoConv_SourceFiles ${CMAKE_BINARY_DIR}/version_MayoConv.rc)
+endif()
 
 if(Mayo_BuildConvCli)
     add_executable(
@@ -676,7 +670,7 @@ if(Mayo_BuildConvCli)
     )
 
     if(Mayo_EnablePch)
-        target_precompile_headers(mayo-conv PRIVATE "${PROJECT_SOURCE_DIR}/cmake/MayoCore_pch.h")
+        target_precompile_headers(mayo-conv PRIVATE "${PROJECT_SOURCE_DIR}/cmake/pch_MayoCore.h")
     endif()
 
     set_target_properties(
@@ -687,56 +681,19 @@ if(Mayo_BuildConvCli)
 endif() # Mayo_BuildConvCli
 
 ##########
-# Target: test-mayo
+# Targets: test-base, test-io, ...
 ##########
 
 if(Mayo_BuildTests)
-    enable_testing()
+    include(${PROJECT_SOURCE_DIR}/cmake/BuildTests.cmake)
+endif()
 
-    file(GLOB MayoTests_HeaderFiles ${PROJECT_SOURCE_DIR}/tests/*.h)
-    file(GLOB MayoTests_SourceFiles ${PROJECT_SOURCE_DIR}/tests/*.cpp)
-    add_executable(
-        test-mayo
-        ${MayoTests_HeaderFiles}
-        ${MayoTests_SourceFiles}
-        # src/measure
-        ${PROJECT_SOURCE_DIR}/src/measure/measure_display.cpp
-        ${PROJECT_SOURCE_DIR}/src/measure/measure_tool.cpp
-        ${PROJECT_SOURCE_DIR}/src/measure/measure_tool_brep.cpp
-        # src/app
-        ${PROJECT_SOURCE_DIR}/src/app/app_module.cpp
-        ${PROJECT_SOURCE_DIR}/src/app/app_module_properties.cpp
-        ${PROJECT_SOURCE_DIR}/src/app/app_ui_state.cpp
-        ${PROJECT_SOURCE_DIR}/src/app/document_files_watcher.cpp
-        ${PROJECT_SOURCE_DIR}/src/app/qstring_utils.cpp
-        ${PROJECT_SOURCE_DIR}/src/app/qtgui_utils.cpp
-        ${PROJECT_SOURCE_DIR}/src/app/recent_files.cpp
-        # src/qtcommon
-        ${PROJECT_SOURCE_DIR}/src/qtcommon/qtcore_utils.cpp
-    )
+##########
+# Handle option Mayo_PostBuildCopyRuntimeDLLs
+##########
 
-    target_compile_definitions(test-mayo PRIVATE ${Mayo_CompileDefinitions})
-    target_compile_options(test-mayo PRIVATE ${Mayo_CompileOptions})
-    target_link_libraries(
-        test-mayo PRIVATE
-        MayoCoreLib
-        MayoIOLib
-        Qt${QT_VERSION_MAJOR}::Core
-        Qt${QT_VERSION_MAJOR}::Gui
-        Qt${QT_VERSION_MAJOR}::Test
-    )
-
-    set_target_properties(
-        test-mayo PROPERTIES
-            WIN32_EXECUTABLE FALSE
-            AUTOMOC ON
-    )
-
-    file(GLOB MayoTests_InputFiles ${PROJECT_SOURCE_DIR}/tests/inputs/*.*)
-    file(COPY ${MayoTests_InputFiles} DESTINATION ${CMAKE_BINARY_DIR}/tests/inputs)
-    file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/tests/outputs)
-
-    add_test(NAME test-mayo COMMAND test-mayo)
+if(Mayo_PostBuildCopyRuntimeDLLs)
+    include(${PROJECT_SOURCE_DIR}/cmake/PostBuildCopyRuntimeDLLs.cmake)
 endif()
 
 ##########
@@ -745,6 +702,9 @@ endif()
 
 add_custom_target(
     OtherFiles SOURCES
+    .github/CI_OVERVIEW.md
+    .github/FUNDING.yml
+    .github/sonar/project.properties
     .github/workflows/ci_linux_arch.yml
     .github/workflows/ci_linux_fedora.yml
     .github/workflows/ci_linux_ubuntu.yml
@@ -752,11 +712,13 @@ add_custom_target(
     .github/workflows/ci_macos.yml
     .github/workflows/ci_macos_conda.yml
     .github/workflows/ci_windows.yml
+    .github/workflows/sonar.yml
     images/credits.txt
     scripts/bump-version.rb
     scripts/gen-cmake-opencascade-vars.bat
-    src/mayo_config.h.cmake
-    src/mayo_version.h.cmake
+    cmake/mayo_config.h.in
+    cmake/mayo_version.h.in
+    LICENSE.txt
     README.md
 )
 

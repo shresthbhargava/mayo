@@ -10,16 +10,21 @@
 
 #include "test_app.h"
 
-#include "../src/app/app_module.h"
+#include "../src/app/app_ui_state.h"
+#include "../src/app/brep_meshing.h"
 #include "../src/app/document_files_watcher.h"
 #include "../src/app/qstring_utils.h"
 #include "../src/app/qtgui_utils.h"
 #include "../src/app/recent_files.h"
 #include "../src/base/application.h"
+#include "../src/base/brep_utils.h"
 #include "../src/base/document.h"
+#include "../src/base/tkernel_utils.h"
 #include "../src/qtcommon/filepath_conv.h"
 #include "../src/qtcommon/qstring_conv.h"
 #include "../src/qtcommon/qtcore_utils.h"
+
+#include <BRepPrimAPI_MakeSphere.hxx>
 
 #include <QtCore/QtDebug>
 #include <QtCore/QDataStream>
@@ -30,6 +35,8 @@
 #include <QtGui/QPainter>
 #include <QtGui/QPixmap>
 #include <QtTest/QSignalSpy>
+
+Q_DECLARE_METATYPE(Quantity_NameOfColor)
 
 namespace Mayo {
 
@@ -63,7 +70,55 @@ RecentFile createRecentFile(const QPixmap& thumbnail)
     return rf;
 }
 
+int meshTriangleCount(const TopoDS_Shape& shape)
+{
+    int count = 0;
+    BRepUtils::forEachSubFace(shape, [&](const TopoDS_Face& face) {
+        TopLoc_Location loc;
+        auto tri = BRep_Tool::Triangulation(face, loc);
+        count += tri ? tri->NbTriangles() : 0;
+    });
+    return count;
+}
+
 } // namespace
+
+void TestApp::BRepMeshingUtils_compute_allQualityLevels_test()
+{
+    const BRepMeshingOptions::Quality qualities[] = {
+        BRepMeshingOptions::Quality::VeryCoarse,
+        BRepMeshingOptions::Quality::Coarse,
+        BRepMeshingOptions::Quality::Normal,
+        BRepMeshingOptions::Quality::Precise,
+        BRepMeshingOptions::Quality::VeryPrecise
+    };
+
+    int previousTriangleCount = 0;
+
+    for (auto quality : qualities) {
+        const TopoDS_Shape shape = BRepPrimAPI_MakeSphere(20.);
+        BRepMeshingUtils::compute(shape, {quality});
+
+        const int triangles = meshTriangleCount(shape);
+        QVERIFY(triangles > 0);
+        // Expected behavior: finer quality should not reduce mesh density
+        QVERIFY(triangles >= previousTriangleCount);
+
+        previousTriangleCount = triangles;
+    }
+}
+
+void TestApp::BRepMeshingUtils_compute_userDefined_test()
+{
+    const TopoDS_Shape shape = BRepPrimAPI_MakeSphere(20);
+    BRepMeshingOptions options;
+    options.quality = BRepMeshingOptions::Quality::UserDefined;
+    options.customChordalDeflection = 0.2 * Quantity_Millimeter;
+    options.customAngularDeflection = 10 * Quantity_Degree;
+    BRepMeshingUtils::compute(shape, options);
+    qDebug() << "triCount=" << meshTriangleCount(shape);
+    QVERIFY(meshTriangleCount(shape) > 0);
+}
 
 void TestApp::DocumentFilesWatcher_test()
 {
@@ -197,7 +252,8 @@ void TestApp::QStringUtils_text_test_data()
 
     const QStringUtils::TextOptions opts_c_si_2 = { QLocale::c(), UnitSystem::SI, 2 };
     const QStringUtils::TextOptions opts_fr_si_2 = {
-        QLocale(QLocale::French, QLocale::France), UnitSystem::SI, 2 };
+        QLocale(QLocale::French, QLocale::France), UnitSystem::SI, 2
+    };
     QTest::newRow("c_0.1")
             << QStringUtils::text(0.1, opts_c_si_2)
             << QStringLiteral("0.1");
@@ -212,7 +268,7 @@ void TestApp::QStringUtils_text_test_data()
             << QStringLiteral("1,5");
     QTest::newRow("c_pnt0.55,4.8977,15.1445")
             << QStringUtils::text(gp_Pnt(0.55, 4.8977, 15.1445), opts_c_si_2)
-            << QStringLiteral("(0.55mm 4.9mm 15.14mm)");
+            << QStringLiteral("(0.55 4.9 15.14) mm");
 }
 
 void TestApp::RecentFiles_test()
@@ -226,9 +282,9 @@ void TestApp::RecentFiles_test()
     {
         QByteArray data;
         QDataStream wstream(&data, QIODevice::WriteOnly);
-        AppModule::writeRecentFiles(wstream, recentFiles);
+        RecentFileIO::write(wstream, recentFiles);
         QDataStream rstream(&data, QIODevice::ReadOnly);
-        AppModule::readRecentFiles(rstream, &recentFiles_read);
+        RecentFileIO::read(rstream, &recentFiles_read);
     }
 
     QCOMPARE(recentFiles.size(), recentFiles_read.size());
@@ -266,7 +322,7 @@ void TestApp::RecentFiles_QPixmap_test()
         RecentFiles recentFiles;
         QDataStream stream(bytes);
         // Should not crash
-        AppModule::readRecentFiles(stream, &recentFiles);
+        RecentFileIO::read(stream, &recentFiles);
     }
 }
 
@@ -277,23 +333,28 @@ void TestApp::AppUiState_test()
     // This is the result of:
     //     QWidget widget;
     //     auto data = widget.saveGeometry();
-    const char widgetSaveGeometry_data[] = {
-        '\x01', '\xD9', '\xD0', '\xCB', '\x00', '\x03', '\x00', '\x00', '\x00', '\x00', '\x00', '\x00',
-        '\x00', '\x00', '\x00', '\x00', '\x00', '\x00', '\x02', '\x7F', '\x00', '\x00', '\x01', '\xDF',
-        '\x00', '\x00', '\x00', '\x00', '\x00', '\x00', '\x00', '\x00', '\x00', '\x00', '\x02', '\x7F',
-        '\x00', '\x00', '\x01', '\xDF', '\x00', '\x00', '\x00', '\x00', '\x00', '\x00', '\x00', '\x00',
-        '\x07', '\x80', '\x00', '\x00', '\x00', '\x00', '\x00', '\x00', '\x00', '\x00', '\x00', '\x00',
-        '\x02', '\x7F', '\x00', '\x00', '\x01', '\xDF'
+    const uint8_t widgetSaveGeometry_data[] = {
+        0x01, 0xD9, 0xD0, 0xCB, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x02, 0x7F, 0x00, 0x00, 0x01, 0xDF, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x02, 0x7F, 0x00, 0x00, 0x01, 0xDF, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x07, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x02, 0x7F, 0x00, 0x00, 0x01, 0xDF
     };
-    uiState.mainWindowGeometry = QtCoreUtils::toStdByteArray(widgetSaveGeometry_data);
-    uiState.pageDocuments_isLeftSideBarVisible = true;
+    uiState.set("mainWindowGeometry", AppUiState::Variant{widgetSaveGeometry_data});
+    uiState.set("pageDocuments_isLeftSideBarVisible", true);
     const std::vector<uint8_t> blobSave = AppUiState::toBlob(uiState);
 
     bool ok = false;
-    const AppUiState uiState_read = AppUiState::fromBlob(blobSave, &ok);
+    const auto uiState_read = AppUiState::fromBlob(blobSave, &ok);
     QVERIFY(ok);
-    QCOMPARE(uiState.mainWindowGeometry, uiState_read.mainWindowGeometry);
-    QCOMPARE(uiState.pageDocuments_isLeftSideBarVisible, uiState_read.pageDocuments_isLeftSideBarVisible);
+    QCOMPARE(
+        uiState.get("mainWindowGeometry"),
+        uiState_read.get("mainWindowGeometry")
+    );
+    QCOMPARE(
+        uiState.get("pageDocuments_isLeftSideBarVisible"),
+        uiState_read.get("pageDocuments_isLeftSideBarVisible")
+    );
  }
 
 void TestApp::StringConv_test()
@@ -309,10 +370,121 @@ void TestApp::QtGuiUtils_test()
 {
     const QColor qtColor(51, 75, 128);
     const QColor qtColorA(51, 75, 128, 87);
-    auto occColor = QtGuiUtils::toColor<Quantity_Color>(qtColor);
-    auto occColorA = QtGuiUtils::toColor<Quantity_ColorRGBA>(qtColorA);
+    auto occColor = QtGuiUtils::toOccColor(qtColor, TKernelUtils::preferredRgbColorType());
+    auto occColorA = QtGuiUtils::toOccColorRGBA(qtColorA, TKernelUtils::preferredRgbColorType());
     QCOMPARE(QtGuiUtils::toQColor(occColor), qtColor);
     QCOMPARE(QtGuiUtils::toQColor(occColorA), qtColorA);
+}
+
+void TestApp::QtGuiUtils_toOccPixmap_test()
+{
+    QImage qtImage(2, 2, QImage::Format_RGBA8888);
+    qtImage.setPixelColor(0, 0, QColor(255, 0, 0, 255));
+    qtImage.setPixelColor(1, 0, QColor(0, 255, 0, 128));
+    qtImage.setPixelColor(0, 1, QColor(0, 0, 255, 64));
+    qtImage.setPixelColor(1, 1, QColor(12, 34, 56, 78));
+
+    Image_PixMap occPixmap;
+    QVERIFY(QtGuiUtils::toOccPixmap(qtImage, occPixmap));
+
+    QCOMPARE(occPixmap.Format(), Image_Format_RGBA);
+    QCOMPARE(occPixmap.Width(), size_t(2));
+    QCOMPARE(occPixmap.Height(), size_t(2));
+
+    QVERIFY(occPixmap.PixelColor(0, 0).IsEqual(
+        QtGuiUtils::toOccColorRGBA(qtImage.pixelColor(0, 0), Quantity_TOC_RGB)
+    ));
+    QVERIFY(occPixmap.PixelColor(1, 0).IsEqual(
+        QtGuiUtils::toOccColorRGBA(qtImage.pixelColor(1, 0), Quantity_TOC_RGB)
+    ));
+    QVERIFY(occPixmap.PixelColor(0, 1).IsEqual(
+        QtGuiUtils::toOccColorRGBA(qtImage.pixelColor(0, 1), Quantity_TOC_RGB)
+    ));
+    QVERIFY(occPixmap.PixelColor(1, 1).IsEqual(
+        QtGuiUtils::toOccColorRGBA(qtImage.pixelColor(1, 1), Quantity_TOC_RGB)
+    ));
+}
+
+void TestApp::QtGuiUtils_toOccPixmap_nullPixmap_test()
+{
+    const QImage qtImage;
+    Image_PixMap occPixmap;
+    QVERIFY(!QtGuiUtils::toOccPixmap(qtImage, occPixmap));
+}
+
+void TestApp::QtGuiUtils_toOccPixmap_copy_test()
+{
+    QImage qtImage(1, 1, QImage::Format_RGBA8888);
+    qtImage.setPixelColor(0, 0, QColor(255, 0, 0, 255));
+
+    Image_PixMap occPixmap;
+    QVERIFY(QtGuiUtils::toOccPixmap(qtImage, occPixmap));
+
+    // Modify the source after conversion
+    qtImage.setPixelColor(0, 0, QColor(0, 255, 0, 255));
+
+    const Quantity_ColorRGBA color = occPixmap.PixelColor(0, 0);
+    QCOMPARE(color.GetRGB().Red(), 1.f);
+    QCOMPARE(color.GetRGB().Green(), 0.f);
+    QCOMPARE(color.GetRGB().Blue(), 0.f);
+}
+
+void TestApp::QtGuiUtils_toColor_test()
+{
+    QFETCH(QColor, input);
+    QFETCH(double, expectedR);
+    QFETCH(double, expectedG);
+    QFETCH(double, expectedB);
+    QFETCH(double, expectedAlpha);
+
+    const auto colorType = TKernelUtils::preferredRgbColorType();
+    const Quantity_Color expectedRgb(expectedR, expectedG, expectedB, colorType);
+
+    // Quantity_Color
+    const auto occColor = QtGuiUtils::toOccColor(input, colorType);
+    QVERIFY(occColor.IsEqual(expectedRgb));
+
+    // Quantity_ColorRGBA
+    const Quantity_ColorRGBA occColorRgba = QtGuiUtils::toOccColorRGBA(input, colorType);
+    QVERIFY(occColorRgba.GetRGB().IsEqual(expectedRgb));
+    QCOMPARE(occColorRgba.Alpha(), static_cast<float>(expectedAlpha));
+}
+
+void TestApp::QtGuiUtils_toColor_test_data()
+{
+    QTest::addColumn<QColor>("input");
+    QTest::addColumn<double>("expectedR");
+    QTest::addColumn<double>("expectedG");
+    QTest::addColumn<double>("expectedB");
+    QTest::addColumn<double>("expectedAlpha");
+
+    QTest::newRow("red")         << QColor(255, 0, 0, 255)   << 1.0  << 0.0  << 0.0  << 1.0;
+    QTest::newRow("green")       << QColor(0, 255, 0, 255)   << 0.0  << 1.0  << 0.0  << 1.0;
+    QTest::newRow("blue")        << QColor(0, 0, 255, 255)   << 0.0  << 0.0  << 1.0  << 1.0;
+    QTest::newRow("black")       << QColor(0, 0, 0, 255)     << 0.0  << 0.0  << 0.0  << 1.0;
+    QTest::newRow("white")       << QColor(255, 255, 255, 255) << 1.0 << 1.0 << 1.0 << 1.0;
+    QTest::newRow("transparent") << QColor(0, 255, 0, 0)     << 0.0  << 1.0  << 0.0  << 0.0;
+    QTest::newRow("half-alpha")  << QColor(0, 0, 255, 128)   << 0.0  << 0.0  << 1.0  << (128 / 255.0);
+    QTest::newRow("arbitrary")   << QColor(12, 34, 56, 78)   << (12 / 255.0) << (34 / 255.0) << (56 / 255.0) << (78 / 255.0);
+}
+
+void TestApp::QtGuiUtils_toColor_NameOfColor_test()
+{
+    QFETCH(QColor, input);
+    QFETCH(Quantity_NameOfColor, expectedName);
+
+    const auto occColorName = QtGuiUtils::toOccColorName(input, Quantity_TOC_RGB);
+    QCOMPARE(occColorName, expectedName);
+}
+
+void TestApp::QtGuiUtils_toColor_NameOfColor_test_data()
+{
+    QTest::addColumn<QColor>("input");
+    QTest::addColumn<Quantity_NameOfColor>("expectedName");
+
+    QTest::newRow("red")   << QColor(255, 0, 0)   << Quantity_NOC_RED;
+    QTest::newRow("black") << QColor(0, 0, 0)     << Quantity_NOC_BLACK;
+    QTest::newRow("white") << QColor(255, 255, 255) << Quantity_NOC_WHITE;
 }
 
 void TestApp::initTestCase()
@@ -337,3 +509,5 @@ void TestApp::runWithinEventLoop(const std::function<void()>& fn, int delayMSec)
 }
 
 } // namespace Mayo
+
+QTEST_APPLESS_MAIN(Mayo::TestApp)

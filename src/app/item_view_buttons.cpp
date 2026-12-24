@@ -57,14 +57,14 @@ public:
         ItemViewButtons::DisplayModes itemDisplayModes;
     };
 
-    Private(ItemViewButtons* backPtr);
+    explicit Private(ItemViewButtons* backPtr);
 
     const ButtonInfo* buttonInfo(int btnId) const;
     ButtonInfo* mutableButtonInfo(int btnId);
     void setAllIsOverButtonState(bool on);
     QModelIndex modelIndexForButtonDisplay(const QModelIndex& index) const;
     void itemViewUpdateAt(const QModelIndex& index);
-    void paintButton(ButtonInfo* btnInfo, QPainter* painter, const QStyleOptionViewItem& option);
+    void paintButton(const ButtonInfo* btnInfo, QPainter* painter, const QStyleOptionViewItem& option);
     void resetButtonUnderMouseState();
 
     QAbstractItemView* m_view = nullptr;
@@ -134,7 +134,7 @@ void ItemViewButtons::Private::itemViewUpdateAt(const QModelIndex& index)
 }
 
 void ItemViewButtons::Private::paintButton(
-        ButtonInfo* btnInfo,
+        const ButtonInfo* btnInfo,
         QPainter* painter,
         const QStyleOptionViewItem& option
     )
@@ -316,7 +316,7 @@ void ItemViewButtons::addButton(int btnId, const QIcon& icon, const QString& too
         info.displayColumn = -1;
         info.itemSide = ItemRightSide;
         info.itemDisplayModes = DisplayOnDetection;
-        d->m_btnInfos.insert({ btnId, info });
+        d->m_btnInfos.try_emplace(btnId, info);
     }
     else {
         qWarning() << QString("%1 : there is already a button of index '%2'")
